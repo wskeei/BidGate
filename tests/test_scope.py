@@ -326,6 +326,59 @@ def test_internal_appendix_heading_satisfies_numbered_ref():
     assert missing(scope, "attachment") == []
 
 
+def test_internal_appendix_heading_after_headers_satisfies_quoted_ref():
+    pages = full_pages(extra_pages=[
+        ["提交方式见本章附件一“虚构平台提交要求”。"],
+        ["虚构采购中心", "虚构项目公开招标文件", "第三章 采购程序",
+         "附件一：虚构平台提交要求", "虚构平台提交要求正文。"],
+    ])
+    scope = classify_scope(full_docs(main_pages=pages))
+    assert missing(scope, "attachment") == []
+    assert scope["complete"] is True
+    refs = [r for r in scope["diagnostics"]["references"]
+            if r["kind"] == "attachment"]
+    assert refs and all(r["satisfied"] for r in refs)
+
+
+def test_internal_appendix_heading_after_headers_satisfies_unnamed_ref():
+    pages = full_pages(extra_pages=[
+        ["详见附件一。"],
+        ["虚构采购中心", "虚构项目公开招标文件", "第三章 采购程序",
+         "附件一：虚构平台提交要求", "虚构平台提交要求正文。"],
+    ])
+    scope = classify_scope(full_docs(main_pages=pages))
+    assert missing(scope, "attachment") == []
+    assert scope["complete"] is True
+
+
+def test_paragraph_beginning_with_appendix_number_is_not_a_heading():
+    pages = full_pages(extra_pages=[
+        ["附件一的虚构平台提交要求由采购人另行提供。"],
+    ])
+    scope = classify_scope(full_docs(main_pages=pages))
+    found = missing(scope, "attachment")
+    assert len(found) == 1
+    assert found[0]["identifier"] == "1"
+    assert scope["complete"] is False
+    assert "missing_referenced_attachment" in scope["reasons"]
+
+
+def test_internal_heading_with_different_name_does_not_clear_quoted_ref():
+    pages = full_pages(extra_pages=[
+        ["提交方式见本章附件一“虚构平台提交要求”。"],
+        ["虚构采购中心", "虚构项目公开招标文件", "第三章 采购程序",
+         "附件一：其他虚构说明要求", "其他虚构说明要求正文。"],
+    ])
+    scope = classify_scope(full_docs(main_pages=pages))
+    found = missing(scope, "attachment")
+    assert len(found) == 1
+    assert found[0]["identifier"] == "1"
+    assert found[0]["page"] == 6
+    assert "虚构平台提交要求" in found[0]["snippet"]
+    assert scope["complete"] is False
+    assert "missing_referenced_attachment" in scope["reasons"]
+
+
 def test_duplicate_titled_addendum_with_different_bytes_is_ambiguity(tmp_path):
     path_a = tmp_path / "a.pdf"
     path_b = tmp_path / "b.pdf"
