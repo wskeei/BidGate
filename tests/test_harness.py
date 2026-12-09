@@ -17,7 +17,8 @@ import pytest
 
 from bidgate import harness
 from bidgate.harness import HarnessJobManager
-from bidgate.model import ModelError
+from bidgate.model import SYSTEM_PROMPT, ModelError
+from bidgate.models import CANONICAL_KEY_GUIDANCE
 from bidgate.pdfdoc import load_pdf
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -112,6 +113,12 @@ def drive(manager, job_id, result_fn=clean_result):
         manager.submit(job_id, task["task_id"], result_fn(task))
 
 
+def test_live_prompt_carries_canonical_key_guidance():
+    assert CANONICAL_KEY_GUIDANCE in SYSTEM_PROMPT
+    assert "authorization_letter" in SYSTEM_PROMPT
+    assert "bid_declares_subcontracting" in SYSTEM_PROMPT
+
+
 def test_happy_path_hands_free_loop_to_finish(tmp_path):
     manager = HarnessJobManager()
     store = tmp_path / "reports"
@@ -128,6 +135,13 @@ def test_happy_path_hands_free_loop_to_finish(tmp_path):
     assert first["label"] == "rfp" and first["role"] == "rfp"
     assert (first["page_start"], first["page_end"]) == (1, 5)
     assert "untrusted DATA" in first["prompt"] and "role=rfp" in first["prompt"]
+    # Canonical keys: without them a session model invents synonyms and
+    # its material rules cannot merge with the deterministic backstop.
+    for key in ("authorization_letter", "qualification_certificate",
+                "subcontractor_qualification",
+                "legal_representative_participation",
+                "bid_declares_subcontracting"):
+        assert key in first["prompt"], key
     assert "amount" in first["schema"]["properties"]["rules"]["items"]["required"]
     assert "bbox" in json.dumps(first["schema"])
     assert any("最高限价：10万元/年" in p["text"] for p in first["pages"])

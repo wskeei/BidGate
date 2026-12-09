@@ -25,6 +25,26 @@ IMAGE_CANDIDATE_FIELDS = (
     "document_type", "entity_name", "expiry_date", "lot",
 )
 
+# Canonical keys shared by every extraction prompt (live and harness).
+# The deterministic backstop emits these exact keys; a session model
+# that invents synonyms cannot merge with it and the finding stays
+# unknown. Other materials still need one stable snake_case key used
+# identically in the rule and the matching fact.
+CANONICAL_KEY_GUIDANCE = (
+    "Use these canonical keys where they apply: "
+    "material_key authorization_letter for an authorization letter "
+    "(授权书； prefer rule id authorization_required), "
+    "qualification_certificate for a qualification certificate "
+    "(资质证书； prefer rule id qualification_certificate_required), "
+    "subcontractor_qualification for subcontractor qualification proof "
+    "(分包主体资质证明； prefer rule id subcontract_evidence); "
+    "exception_key legal_representative_participation for the "
+    "legal-representative-participation exception; "
+    "condition_key bid_declares_subcontracting when the requirement "
+    "applies only if the bidder subcontracts. "
+    "currency must be an ISO code such as CNY or USD, not a currency name."
+)
+
 
 @dataclass(frozen=True)
 class EvidenceRef:

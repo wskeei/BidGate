@@ -31,7 +31,7 @@ from dataclasses import dataclass, field, replace
 
 from .engine import run_check
 from .model import ModelError
-from .models import parse_fact, parse_rule
+from .models import CANONICAL_KEY_GUIDANCE, parse_fact, parse_rule
 from .pdfdoc import PdfInputError, load_pdf, render_page_png
 
 try:  # present after rebase onto the risk branch; mirror below until then
@@ -801,6 +801,7 @@ class HarnessJobManager:
             "Return ONLY a JSON object matching this exact schema, and submit "
             "it via submit(job_id, task_id, result):\n"
             f"{json.dumps(EXTRACTION_SCHEMA, ensure_ascii=False)}\n"
+            f"{CANONICAL_KEY_GUIDANCE}\n"
             "If nothing is extractable, submit empty rules and facts arrays. "
             "If this page cannot be extracted, submit instead "
             '{"status": "failed", "code": "<code>", "reason": "<brief>"} '

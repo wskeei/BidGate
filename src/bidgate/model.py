@@ -23,6 +23,7 @@ import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
 
+from .models import CANONICAL_KEY_GUIDANCE
 from .pdfdoc import PdfDoc, render_page_png
 
 SYSTEM_PROMPT = """\
@@ -66,7 +67,7 @@ shown, or null; never guess a date), lot, readable (true/false/null), and
 apparent_seal_present / apparent_signature_present for visible appearance
 only. Never claim a seal or signature is valid. Image candidates are
 apparent readings, not established facts; code fills the source hash itself,
-so do not invent source_sha256 values."""
+so do not invent source_sha256 values.""" + "\n" + CANONICAL_KEY_GUIDANCE
 
 
 class ModelError(RuntimeError):
