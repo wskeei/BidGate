@@ -1,8 +1,8 @@
 # BidGate
 
-PDF-first bid checker that compares a bid against the request for proposals (RFP) and reports only detected facts, with page-level evidence.
+PDF-first bid checker that compares a bid against the request for proposals (RFP) and reports only detected facts. Grounded findings carry page-level evidence. Findings without evidence are called out for human review.
 
-BidGate 对照招标文件（RFP）与投标文件 PDF 做检查，并以 JSON 输出结果。每条结论都带页码和原文片段等证据。找不到证据的条目会标记为需要人工复核，不会输出“通过”。本工具供投标准备阶段自查使用，不作完整合规承诺，最终结论仍需人工确认。
+BidGate 对照招标文件（RFP）与投标文件 PDF 做检查，并以 JSON 输出结果。有依据的结论带页码和原文片段等证据。缺少证据的条目会被明确指出并标记为需要人工复核，不会输出“通过”。无法确认（未知）或出错的条目可能没有引用，报告会写明缺少证据或错误原因。本工具供投标准备阶段自查使用，不作完整合规承诺，最终结论仍需人工确认。
 
 ## 边界
 
@@ -38,10 +38,11 @@ uv run bidgate check \
   --json
 ```
 
-加上 `--json` 后，标准输出为 JSON。保存结果示例：
+加上 `--json` 后，标准输出为 JSON。把报告保存在已被 `.gitignore` 忽略的 `.bidgate/` 目录，不要保存在仓库根目录：
 
 ```bash
-uv run bidgate check --rfp rfp.pdf --bid bid.pdf --json > check-result.json
+mkdir -p .bidgate
+uv run bidgate check --rfp rfp.pdf --bid bid.pdf --json > .bidgate/check-result.json
 ```
 
 Windows PowerShell 下逐个设置环境变量（不要用 `source`）：
@@ -88,6 +89,8 @@ uv build
 
 - `src/bidgate/`：检查引擎与命令行代码。
 - `tests/fixtures/`：合成投标样本、假模型响应和样本生成脚本。
+- [docs/usage.md](docs/usage.md)：使用说明。
+- [docs/evaluation.md](docs/evaluation.md)：评估说明。
 - `docs/releasing.md`：本地构建与发布流程。
 - `docs/maintainer-workflow.md`：日常开发与离线验证流程。
 
