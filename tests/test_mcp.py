@@ -637,7 +637,12 @@ def test_explicit_failed_task_finishes_incomplete(tmp_path):
     finished = mcp_server.finish_check_with_config(
         config, started["job_id"], manager=manager)
     assert finished["status"] == "incomplete"
-    assert finished["findings"] == []
+    # Every task failed, so no model extraction exists; the findings
+    # are the deterministic backstop rules from the tender text alone,
+    # each unknown without bid facts.
+    assert {item["rule_id"] for item in finished["findings"]} == {
+        "authorization_required", "subcontract_evidence"}
+    assert all(item["status"] == "unknown" for item in finished["findings"])
 
 
 def test_get_finding_rejects_invalid_evidence_page(tmp_path, monkeypatch):
