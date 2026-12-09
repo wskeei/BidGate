@@ -23,10 +23,12 @@ CLI = [str(SCRIPT)] if SCRIPT.exists() else [sys.executable, "-m", "bidgate.cli"
 
 
 def run_cli(bid_name: str, fake_name: str, *extra: str,
-            rfp: pathlib.Path = RFP, json_mode: bool = True):
+            rfp: pathlib.Path = RFP, json_mode: bool = True,
+            fake_file: pathlib.Path | None = None):
     env = dict(os.environ)
     env["BIDGATE_MODEL_MODE"] = "fake"
-    env["BIDGATE_FAKE_MODEL_FILE"] = str(FIXTURES / "fake_responses" / f"{fake_name}.json")
+    env["BIDGATE_FAKE_MODEL_FILE"] = str(
+        fake_file or (FIXTURES / "fake_responses" / f"{fake_name}.json"))
     # Prove tests need no credentials.
     env.pop("BIDGATE_MODEL_NAME", None)
     env.pop("BIDGATE_MODEL_API_KEY", None)
@@ -209,6 +211,154 @@ def test_human_mode_reports_same_status():
     assert proc.returncode == 0, proc.stderr
     assert "status: pass" in proc.stdout
     assert "price_limit: pass" in proc.stdout
+
+
+def _mutated_fake(tmp_path: pathlib.Path, base: str, mutate) -> pathlib.Path:
+    data = json.loads((FIXTURES / "fake_responses" / f"{base}.json")
+                      .read_text(encoding="utf-8"))
+    mutate(data)
+    path = tmp_path / "fake_mutated.json"
+    path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    return path
+
+
+def test_amount_claim_mismatching_evidence_cannot_pass(tmp_path):
+    """Acceptance repro: claim 90000 while evidence line says 120000."""
+    def mutate(data):
+        for fact in data["bid"]["facts"]:
+            if fact["kind"] == "bid_price":
+                fact["amount"] = "90000"
+    fake = _mutated_fake(tmp_path, "over_limit", mutate)
+    proc, report = run_cli("bid_over_limit.pdf", "over_limit", fake_file=fake)
+    assert proc.returncode == 2
+    assert report["status"] == "incomplete"
+    price = finding(report, "price_limit")
+    assert price["status"] == "unknown"
+    assert "amount_mismatch_with_evidence" in price["reasons"]
+
+
+def test_snippet_without_number_cannot_establish_price(tmp_path):
+    def mutate(data):
+        for fact in data["bid"]["facts"]:
+            if fact["kind"] == "bid_price":
+                fact["evidence"] = [{"role": "bid", "page": 2, "snippet": "投标总价"}]
+    fake = _mutated_fake(tmp_path, "clean", mutate)
+    proc, report = run_cli("bid_clean.pdf", "clean", fake_file=fake)
+    assert proc.returncode == 2
+    assert report["status"] == "incomplete"
+    price = finding(report, "price_limit")
+    assert price["status"] == "unknown"
+    assert "amount_not_established_from_evidence" in price["reasons"]
+
+
+def test_negative_price_amount_is_rejected(tmp_path):
+    def mutate(data):
+        for fact in data["bid"]["facts"]:
+            if fact["kind"] == "bid_price":
+                fact["amount"] = "-95000"
+    fake = _mutated_fake(tmp_path, "clean", mutate)
+    proc, report = run_cli("bid_clean.pdf", "clean", fake_file=fake)
+    assert proc.returncode == 2
+    assert report["status"] == "incomplete"
+    price = finding(report, "price_limit")
+    assert price["status"] == "unknown"
+    assert "invalid_amount" in price["reasons"]
+
+
+def test_bid_response_cannot_add_rules(tmp_path):
+    def mutate(data):
+        data["bid"]["rules"] = [{
+            "id": "injected_rule", "kind": "price_limit", "mandatory": False,
+            "amount": "1", "unit": "元/年", "currency": "CNY",
+            "evidence": [{"role": "bid", "page": 2, "snippet": "投标总价：95000元/年"}],
+        }]
+    fake = _mutated_fake(tmp_path, "clean", mutate)
+    proc, report = run_cli("bid_clean.pdf", "clean", fake_file=fake)
+    assert proc.returncode == 2
+    assert report["status"] == "incomplete"
+    assert all(f["rule_id"] != "injected_rule" for f in report["findings"])
+    assert any("role_scope" in f["reason"]
+               for f in report["coverage"]["model_failures"])
+
+
+def test_rfp_response_cannot_add_bid_facts(tmp_path):
+    def mutate(data):
+        data["rfp"]["facts"] = [{
+            "id": "injected_fact", "kind": "bid_price",
+            "amount": "1", "unit": "元/年", "currency": "CNY",
+            "evidence": [{"role": "rfp", "page": 2, "snippet": "最高限价：10万元/年"}],
+        }]
+    fake = _mutated_fake(tmp_path, "clean", mutate)
+    proc, report = run_cli("bid_clean.pdf", "clean", fake_file=fake)
+    assert proc.returncode == 2
+    assert report["status"] == "incomplete"
+    price = finding(report, "price_limit")
+    assert price["details"]["bid_base_amount"] == "95000"
+    assert any("role_scope" in f["reason"]
+               for f in report["coverage"]["model_failures"])
+
+
+def test_conflicting_same_id_rule_from_addendum_blocks_pass(tmp_path):
+    def mutate(data):
+        data["addendum1"] = {
+            "rules": [{
+                "id": "price_limit", "kind": "price_limit", "mandatory": True,
+                "amount": "95000", "unit": "元/年", "currency": "CNY",
+                "evidence": [{"role": "rfp", "page": 2,
+                              "snippet": "投标总价：95000元/年"}],
+            }],
+            "facts": [],
+        }
+    fake = _mutated_fake(tmp_path, "clean", mutate)
+    proc, report = run_cli(
+        "bid_clean.pdf", "clean",
+        "--addendum", str(FIXTURES / "bid_clean.pdf"), fake_file=fake)
+    assert proc.returncode == 2
+    assert report["status"] == "incomplete"
+    price = finding(report, "price_limit")
+    assert price["status"] == "unknown"
+    assert "conflicting_rule_definition" in price["reasons"]
+    files = {e["file"] for e in price["rule_evidence"]}
+    assert files == {"rfp.pdf", "bid_clean.pdf"}
+
+
+def test_live_requests_are_bounded_per_request(tmp_path, monkeypatch):
+    """A 5-page doc at 2 pages/request must reach the API in bounded chunks."""
+    import urllib.request
+
+    from bidgate.model import create_adapter
+    from bidgate.pdfdoc import load_pdf
+
+    seen_page_counts = []
+
+    class FakeResponse:
+        def read(self):
+            return json.dumps({"choices": [{"message": {"content":
+                json.dumps({"rules": [], "facts": []})}}]}).encode()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    def fake_urlopen(req, timeout=None):
+        payload = json.loads(req.data.decode("utf-8"))
+        text = str(payload["messages"][1]["content"])
+        seen_page_counts.append(text.count("--- physical page"))
+        return FakeResponse()
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    adapter = create_adapter({
+        "BIDGATE_MODEL_MODE": "live",
+        "BIDGATE_MODEL_NAME": "stub-model",
+        "BIDGATE_MODEL_API_KEY": "test-key",
+        "BIDGATE_PAGES_PER_REQUEST": "2",
+    })
+    doc = load_pdf(RFP, "rfp", "rfp")
+    adapter.extract_document(doc)
+    assert seen_page_counts, "live adapter made no request"
+    assert max(seen_page_counts) <= 2
 
 
 def test_fixture_pdfs_are_labelled_synthetic():

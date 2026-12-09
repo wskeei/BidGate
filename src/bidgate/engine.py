@@ -1,6 +1,13 @@
 """Run orchestration: load PDFs, extract once per document with the single
-configured model, ground evidence, evaluate deterministic checks, roll up
-a report that can only be green when coverage is complete."""
+configured model, ground evidence locally, evaluate deterministic checks,
+roll up a report that can only be green when coverage is complete.
+
+Scope is enforced at this boundary: an RFP-side response may only add
+rules, a BID-side response may only add facts. Cross-role output is
+ignored and recorded as a model failure (fail closed). Same-id rules
+from different documents (e.g. main vs addendum) that conflict are
+never silently last-wins; the finding stays unknown with both citations.
+"""
 from __future__ import annotations
 
 import pathlib
@@ -12,9 +19,9 @@ from .models import parse_extraction
 from .pdfdoc import PdfInputError, load_pdf
 
 DISCLAIMER = (
-    "MV​​P report over detected facts only. It is not a legal-validity "
+    "MVP report over detected facts only. It is not a legal-validity "
     "opinion and does not claim all tender rules are covered."
-).replace("\u200b", "")
+)
 
 EXIT_CODES = {"pass": 0, "fail": 1, "incomplete": 2, "error": 2}
 
@@ -54,6 +61,21 @@ def _empty_coverage(docs) -> dict:
     }
 
 
+def _split_conflicts(instances):
+    """Group instances by id; ids with differing definitions conflict."""
+    by_id: dict[str, list] = {}
+    for item, doc in instances:
+        by_id.setdefault(item.id, []).append((item, doc))
+    unique = []
+    conflicts = set()
+    for item_id, group in by_id.items():
+        distinct = {item for item, _doc in group}
+        if len(distinct) > 1:
+            conflicts.add(item_id)
+        unique.append(group[0][0])
+    return unique, frozenset(conflicts)
+
+
 def run_check(rfp: pathlib.Path, bid: pathlib.Path,
               addenda: list[pathlib.Path] | None = None,
               env: dict | None = None) -> tuple[dict, int]:
@@ -86,10 +108,10 @@ def run_check(rfp: pathlib.Path, bid: pathlib.Path,
                     for d in docs]
         report["model"] = {"mode": "unconfigured", "model": None, "base_url": None}
 
-    rules_by_id: dict = {}
-    facts_by_id: dict = {}
+    rule_instances: list[tuple] = []  # (Rule, source PdfDoc)
+    fact_instances: list[tuple] = []  # (Fact, source PdfDoc)
     if adapter is not None:
-        for doc in docs:  # main RFP first, then addenda (later rules win by id)
+        for doc in docs:  # main RFP first, then addenda, then bid
             try:
                 raw = adapter.extract_document(doc)
                 doc_rules, doc_facts = parse_extraction(raw)
@@ -101,17 +123,32 @@ def run_check(rfp: pathlib.Path, bid: pathlib.Path,
                 failures.append({"label": doc.label,
                                  "reason": f"model_output_invalid: {exc}"})
                 continue
-            for rule in doc_rules:
-                rules_by_id[rule.id] = rule
-            for fact in doc_facts:
-                facts_by_id[fact.id] = fact
+            if doc.role == "rfp":
+                if doc_facts:
+                    failures.append({
+                        "label": doc.label,
+                        "reason": "role_scope_violation: rfp document "
+                                  "returned facts (ignored)",
+                    })
+                rule_instances.extend((rule, doc) for rule in doc_rules)
+            else:
+                if doc_rules:
+                    failures.append({
+                        "label": doc.label,
+                        "reason": "role_scope_violation: bid document "
+                                  "returned rules (ignored)",
+                    })
+                fact_instances.extend((fact, doc) for fact in doc_facts)
 
-    rules = list(rules_by_id.values())
-    facts = list(facts_by_id.values())
+    rules, conflict_rule_ids = _split_conflicts(rule_instances)
+    facts, conflict_fact_ids = _split_conflicts(fact_instances)
     rejected: list[dict] = []
-    grounded_rules = ground_all(rules, docs, rejected, "rule")
-    grounded_facts = ground_all(facts, docs, rejected, "fact")
-    findings = checks.evaluate(rules, facts, grounded_rules, grounded_facts)
+    grounded_rules = ground_all(rule_instances, rejected, "rule") \
+        if rule_instances else {}
+    grounded_facts = ground_all(fact_instances, rejected, "fact") \
+        if fact_instances else {}
+    findings = checks.evaluate(rules, facts, grounded_rules, grounded_facts,
+                               conflict_rule_ids, conflict_fact_ids)
 
     coverage = _empty_coverage(docs)
     coverage["rules_extracted"] = len(rules)
@@ -129,6 +166,10 @@ def run_check(rfp: pathlib.Path, bid: pathlib.Path,
         reasons.append("insufficient_coverage_no_rules")
     if rejected:
         reasons.append("evidence_rejected")
+    if conflict_rule_ids:
+        reasons.append("conflicting_rule_definition")
+    if conflict_fact_ids:
+        reasons.append("conflicting_fact_definition")
     if any(d.pages and any(p.scan_like for p in d.pages) for d in docs):
         reasons.append("scan_pages_present")
 
@@ -137,6 +178,7 @@ def run_check(rfp: pathlib.Path, bid: pathlib.Path,
     elif (any(f.status in ("unknown", "out_of_scope") for f in findings)
           or any(f.status == "fail" for f in findings)
           or failures or rejected or not rules
+          or conflict_rule_ids or conflict_fact_ids
           or "scan_pages_present" in reasons):
         status = "incomplete"
     else:

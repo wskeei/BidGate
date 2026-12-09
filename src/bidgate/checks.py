@@ -1,19 +1,40 @@
 """Deterministic checks over typed rules/facts. Pure functions.
 
-A check is green only with grounded evidence. Anything missing,
-ambiguous, ungroundable, unit-incompatible, or unsupported becomes
+A check is green only with grounded evidence. For prices, the numeric
+value must be established from the grounded snippet text itself (an
+eligible label plus a supported amount+unit) and agree with the model
+claim; model-asserted amounts alone are never trusted. Anything missing,
+ambiguous, conflicting, invalid, unit-incompatible, or unsupported becomes
 unknown/out_of_scope here and can never roll up to an overall pass.
 """
 from __future__ import annotations
 
+import re
 from decimal import Decimal
 
 from .models import Fact, Finding, Rule
 
 CURRENCY_ALIASES = {
-    "CNY": "CNY", "RMB": "CNY", "人民币": "CNY", "元": "CNY",
+    "CNY": "CNY", "RMB": "CNY", "人民币": "CNY",
     "USD": "USD", "美元": "USD",
 }
+
+# Supported units only: CNY amounts (元/万元/人民币/aliases) and USD amounts,
+# each with an optional /年, /月, /year, /month period.
+_UNIT_RE = re.compile(
+    r"^(万元|万|人民币元|人民币|元|CNY|RMB|美元|USD)"
+    r"(?:/(年|月|year|month))?$",
+    re.IGNORECASE,
+)
+
+# Numbers in evidence snippets, with an immediately following unit when present.
+_SNIPPET_AMOUNT_RE = re.compile(
+    r"(?P<num>\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)"
+    r"(?P<unit>万元/年|万元/月|元/年|元/月|美元/年|美元/月|万元|元|美元|CNY/year|CNY/month|USD/year|USD/month)?"
+)
+
+RULE_PRICE_LABELS = ("最高限价", "投标限价", "限价", "控制价", "预算金额")
+FACT_PRICE_LABELS = ("投标总价", "投标报价", "投标金额", "合同金额", "总价", "报价", "金额", "价格")
 
 
 class UnitIncompatible(ValueError):
@@ -22,26 +43,92 @@ class UnitIncompatible(ValueError):
 
 def normalize_amount(amount: Decimal | None, unit: str | None,
                        currency: str | None) -> tuple[Decimal, str, str]:
-    """Return (base_amount, currency, period) or raise UnitIncompatible."""
+    """Return (base_amount, currency, period) for a supported unit.
+
+    Raises UnitIncompatible for unsupported units/currencies/periods.
+    """
     if amount is None or not unit:
         raise UnitIncompatible("amount/unit missing")
-    u = unit.replace(" ", "")
-    factor = Decimal(10000) if "万" in u else Decimal(1)
-    if "/年" in u or u.endswith("年") or "每年" in u:
-        period = "year"
-    elif "/月" in u or "每月" in u:
-        period = "month"
-    elif "/" in u:
-        period = u.split("/", 1)[1]
-    else:
+    u = unit.replace(" ", "").strip()
+    match = _UNIT_RE.match(u)
+    if not match:
+        raise UnitIncompatible(f"unsupported unit: {unit!r}")
+    core = match.group(1)
+    period_raw = match.group(2)
+    if period_raw is None:
         period = "total"
+    elif period_raw in ("年", "year"):
+        period = "year"
+    else:
+        period = "month"
+    core_norm = core.upper() if core.isascii() else core
+    if core_norm in ("万美元",):
+        raise UnitIncompatible(f"unsupported unit: {unit!r}")
+    if core in ("万元", "万"):
+        factor, unit_currency = Decimal(10000), "CNY"
+    elif core_norm in ("美元", "USD"):
+        factor, unit_currency = Decimal(1), "USD"
+    elif core in ("人民币元", "人民币", "元") or core_norm in ("CNY", "RMB"):
+        factor, unit_currency = Decimal(1), "CNY"
+    else:  # pragma: no cover - regex restricts the alternatives
+        raise UnitIncompatible(f"unsupported unit: {unit!r}")
     cur_raw = (currency or "").strip()
-    if not cur_raw and "元" in u:
-        cur_raw = "CNY"
-    cur = CURRENCY_ALIASES.get(cur_raw.upper(), cur_raw.upper())
-    if not cur:
-        raise UnitIncompatible("currency missing")
-    return amount * factor, cur, period
+    if cur_raw:
+        cur = CURRENCY_ALIASES.get(cur_raw.upper(), CURRENCY_ALIASES.get(cur_raw))
+        if cur is None:
+            raise UnitIncompatible(f"unsupported currency: {currency!r}")
+        if cur != unit_currency:
+            raise UnitIncompatible("currency field disagrees with unit")
+    return amount * factor, unit_currency, period
+
+
+def _valid_claim(amount: Decimal | None) -> bool:
+    return amount is not None and amount.is_finite() and amount >= 0
+
+
+def _derived_values(snippets: list[str], labels: tuple[str, ...]) -> set[tuple[Decimal, str, str]]:
+    """Normalized (base, currency, period) values established by snippets.
+
+    A value counts only when an eligible label precedes the number and a
+    supported unit immediately follows it, so incidental numbers and
+    unit-less numbers never establish a price.
+    """
+    values: set[tuple[Decimal, str, str]] = set()
+    for snippet in snippets:
+        for hit in _SNIPPET_AMOUNT_RE.finditer(snippet):
+            if not hit.group("unit"):
+                continue
+            prefix = snippet[:hit.start()]
+            if not any(label in prefix for label in labels):
+                continue
+            try:
+                amount = Decimal(hit.group("num").replace(",", ""))
+                values.add(normalize_amount(amount, hit.group("unit"), None))
+            except UnitIncompatible:
+                continue
+    return values
+
+
+def _establish(claims: list[tuple[Decimal | None, str | None, str | None]],
+               snippets: list[str], labels: tuple[str, ...]) -> tuple[tuple[Decimal, str, str] | None, str | None]:
+    """Check claims against snippet-derived values. Returns (value, reason)."""
+    for amount, _unit, _cur in claims:
+        if not _valid_claim(amount):
+            return None, "invalid_amount"
+    derived = _derived_values(snippets, labels)
+    if not derived:
+        return None, "amount_not_established_from_evidence"
+    if len(derived) > 1:
+        return None, "conflicting_values_in_evidence"
+    value = next(iter(derived))
+    for amount, unit, currency in claims:
+        try:
+            claimed = normalize_amount(amount, unit, currency)
+        except UnitIncompatible:
+            return None, "unsupported_unit"
+        if claimed != value:
+            return None, "amount_mismatch_with_evidence"
+    return value, None
 
 
 def _finding(rule: Rule, status: str, reasons: list[str],
@@ -62,10 +149,16 @@ def _fact_for_material(facts: list[Fact], material_key: str | None) -> Fact | No
 
 def evaluate(rules: list[Rule], facts: list[Fact],
              grounded_rules: dict[str, list[dict]],
-             grounded_facts: dict[str, list[dict]]) -> list[Finding]:
+             grounded_facts: dict[str, list[dict]],
+             conflict_rule_ids: frozenset[str] = frozenset(),
+             conflict_fact_ids: frozenset[str] = frozenset()) -> list[Finding]:
     findings: list[Finding] = []
     for rule in sorted(rules, key=lambda r: r.id):
         rule_ev = grounded_rules.get(rule.id, [])
+        if rule.id in conflict_rule_ids:
+            findings.append(_finding(rule, "unknown",
+                                     ["conflicting_rule_definition"], rule_ev))
+            continue
         if not rule_ev:
             findings.append(_finding(rule, "unknown",
                                      ["rule_evidence_not_grounded"], rule_ev))
@@ -75,42 +168,57 @@ def evaluate(rules: list[Rule], facts: list[Fact],
                                      ["unsupported_check_in_mvp"], rule_ev))
             continue
         if rule.kind == "price_limit":
-            findings.append(_eval_price(rule, facts, rule_ev, grounded_facts))
+            findings.append(_eval_price(rule, facts, rule_ev, grounded_facts,
+                                        conflict_fact_ids))
         elif rule.kind in ("required_material", "conditional_material"):
-            findings.append(_eval_material(rule, facts, rule_ev, grounded_facts))
+            findings.append(_eval_material(rule, facts, rule_ev, grounded_facts,
+                                           conflict_fact_ids))
         else:  # pragma: no cover - kinds are validated at parse time
             findings.append(_finding(rule, "unknown", ["unknown_rule_kind"], rule_ev))
     return findings
 
 
-def _eval_price(rule, facts, rule_ev, grounded_facts) -> Finding:
-    fact = next((f for f in facts if f.kind == "bid_price"), None)
-    if fact is None:
+def _eval_price(rule, facts, rule_ev, grounded_facts, conflict_fact_ids) -> Finding:
+    price_facts = [f for f in facts if f.kind == "bid_price"]
+    if not price_facts:
         return _finding(rule, "unknown", ["missing_bid_price_fact"], rule_ev)
-    bid_ev = grounded_facts.get(fact.id, [])
+    bid_ev: list[dict] = []
+    for fact in price_facts:
+        bid_ev.extend(grounded_facts.get(fact.id, []))
+    if any(f.id in conflict_fact_ids for f in price_facts):
+        return _finding(rule, "unknown", ["conflicting_fact_definition"], rule_ev, bid_ev)
     if not bid_ev:
         return _finding(rule, "unknown", ["fact_evidence_not_grounded"], rule_ev)
-    try:
-        limit, limit_cur, limit_period = normalize_amount(rule.amount, rule.unit, rule.currency)
-        bid, bid_cur, bid_period = normalize_amount(fact.amount, fact.unit, fact.currency)
-    except UnitIncompatible:
-        return _finding(rule, "unknown", ["unit_incompatible"], rule_ev, bid_ev)
+    limit, reason = _establish(
+        [(rule.amount, rule.unit, rule.currency)],
+        [e["snippet"] for e in rule_ev], RULE_PRICE_LABELS)
+    if reason is not None:
+        return _finding(rule, "unknown", [reason], rule_ev, bid_ev)
+    bid, reason = _establish(
+        [(f.amount, f.unit, f.currency) for f in price_facts],
+        [e["snippet"] for e in bid_ev], FACT_PRICE_LABELS)
+    if reason is not None:
+        return _finding(rule, "unknown", [reason], rule_ev, bid_ev)
+    limit_amt, limit_cur, limit_period = limit
+    bid_amt, bid_cur, bid_period = bid
     details = {
-        "limit_base_amount": str(limit), "bid_base_amount": str(bid),
+        "limit_base_amount": str(limit_amt), "bid_base_amount": str(bid_amt),
         "currency": limit_cur, "period": limit_period,
     }
     if limit_cur != bid_cur or limit_period != bid_period:
         return _finding(rule, "unknown", ["unit_incompatible"], rule_ev, bid_ev, details)
-    if bid > limit:
+    if bid_amt > limit_amt:
         return _finding(rule, "fail", ["price_exceeds_limit"], rule_ev, bid_ev, details)
     return _finding(rule, "pass", [], rule_ev, bid_ev, details)
 
 
-def _eval_material(rule, facts, rule_ev, grounded_facts) -> Finding:
+def _eval_material(rule, facts, rule_ev, grounded_facts, conflict_fact_ids) -> Finding:
     fact = _fact_for_material(facts, rule.material_key)
     if fact is None:
         return _finding(rule, "unknown", ["missing_material_fact"], rule_ev)
     bid_ev = grounded_facts.get(fact.id, [])
+    if fact.id in conflict_fact_ids:
+        return _finding(rule, "unknown", ["conflicting_fact_definition"], rule_ev, bid_ev)
     if not bid_ev:
         return _finding(rule, "unknown", ["fact_evidence_not_grounded"], rule_ev, bid_ev)
     if rule.kind == "required_material":
