@@ -832,3 +832,171 @@ def test_report_crop_helper_recovers_verified_crop_and_refuses_stale_hash(tmp_pa
     assert not stale_out.exists()
     with pytest.raises(ValueError):
         crop_candidate_from_report(report, "missing_id", {"bid": doc})
+
+
+# ---------------------------------------------------------------------------
+# Per-chunk telemetry: both adapters, transport-independent key
+# "chunk_records" (coordinate with the harness owner via contract note)
+# ---------------------------------------------------------------------------
+
+
+def _stub_response(payload_dict):
+    class FakeResponse:
+        def read(self):
+            return json.dumps({"choices": [{"message": {"content":
+                json.dumps(payload_dict)}}]}).encode()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    return FakeResponse()
+
+
+def _live_adapter(monkeypatch, handler, pages_per_request=2):
+    seen = []
+
+    def fake_urlopen(req, timeout=None):
+        payload = json.loads(req.data.decode("utf-8"))
+        seen.append(payload)
+        first_text = payload["messages"][1]["content"][0]["text"]
+        match = __import__("re").search(r"physical pages (\d+)-(\d+)", first_text)
+        first, last = int(match.group(1)), int(match.group(2))
+        return handler(first, last, payload)
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    adapter = create_adapter({
+        "BIDGATE_MODEL_MODE": "live", "BIDGATE_MODEL_NAME": "stub-model",
+        "BIDGATE_MODEL_API_KEY": "SECRETKEY", "BIDGATE_PAGES_PER_REQUEST": str(pages_per_request),
+    })
+    return adapter, seen
+
+
+def _rfp_fixture_doc():
+    fixtures = pathlib.Path(__file__).parent / "fixtures"
+    return load_pdf(fixtures / "rfp.pdf", "rfp", "rfp")
+
+
+def test_live_adapter_uneven_chunks_records_success_ranges(monkeypatch):
+    def handler(first, last, payload):
+        return _stub_response({
+            "rules": [{"id": f"r{first}", "evidence": [
+                {"role": "rfp", "page": first, "snippet": "x"}]}],
+            "facts": [], "image_candidates": []})
+
+    adapter, _seen = _live_adapter(monkeypatch, handler, pages_per_request=2)
+    raw = adapter.extract_document(_rfp_fixture_doc())
+    assert [r["evidence"][0]["page"] for r in raw["rules"]] == [1, 3, 5]
+    records = raw["chunk_records"]
+    assert [(r["page_start"], r["page_end"], r["status"]) for r in records] == [
+        (1, 2, "success"), (3, 4, "success"), (5, 5, "success")]
+    assert [r["rules_count"] for r in records] == [1, 1, 1]
+    assert all(r["label"] == "rfp" and r["reason"] is None for r in records)
+
+
+def test_live_adapter_chunk_failure_preserves_partial_and_bounds_reason(monkeypatch):
+    def handler(first, last, payload):
+        if (first, last) == (3, 4):
+            raise RuntimeError("Bearer SECRETKEY " + "x" * 400)
+        return _stub_response({
+            "rules": [{"id": f"r{first}", "evidence": [
+                {"role": "rfp", "page": first, "snippet": "x"}]}],
+            "facts": [], "image_candidates": []})
+
+    adapter, _seen = _live_adapter(monkeypatch, handler, pages_per_request=2)
+    with pytest.raises(ModelError) as caught:
+        adapter.extract_document(_rfp_fixture_doc())
+    exc = caught.value
+    assert [r.status for r in exc.chunk_records] == [
+        "success", "failed", "success"]
+    assert [r["evidence"][0]["page"] for r in exc.partial["rules"]] == [1, 5]
+    failed = exc.chunk_records[1].to_dict()
+    assert failed["reason_code"] == "chunk_failed"
+    assert len(failed["reason"]) <= 240
+    assert "SECRETKEY" not in json.dumps(failed)
+    assert adapter.chunk_records == exc.chunk_records
+
+
+@pytest.mark.parametrize("kind", ["evidence", "candidate"])
+def test_live_adapter_refuses_pages_outside_request_range(monkeypatch, kind):
+    def handler(first, last, payload):
+        if (first, last) == (1, 2):
+            if kind == "evidence":
+                return _stub_response({
+                    "rules": [{"id": "bad", "evidence": [
+                        {"role": "rfp", "page": 5, "snippet": "x"}]}],
+                    "facts": [], "image_candidates": []})
+            return _stub_response({
+                "rules": [], "facts": [],
+                "image_candidates": [{"id": "c1", "page": 99}]})
+        return _stub_response({
+            "rules": [{"id": f"r{first}", "evidence": [
+                {"role": "rfp", "page": first, "snippet": "x"}]}],
+            "facts": [], "image_candidates": []})
+
+    adapter, _seen = _live_adapter(monkeypatch, handler, pages_per_request=2)
+    with pytest.raises(ModelError) as caught:
+        adapter.extract_document(_rfp_fixture_doc())
+    exc = caught.value
+    assert exc.chunk_records[0].status == "failed"
+    assert exc.chunk_records[0].reason_code == "page_outside_request_range"
+    assert [r["evidence"][0]["page"] for r in exc.partial["rules"]] == [3, 5]
+
+
+def test_live_adapter_scan_render_failure_is_explicit_in_record(monkeypatch):
+    def failing_render(path, page):
+        raise RuntimeError("render boom SECRETKEY")
+
+    monkeypatch.setattr("bidgate.model.render_page_png", failing_render)
+
+    def handler(first, last, payload):
+        return _stub_response({"rules": [], "facts": [], "image_candidates": []})
+
+    adapter, seen = _live_adapter(monkeypatch, handler, pages_per_request=20)
+    raw = adapter.extract_document(scan_doc())
+    record = raw["chunk_records"][0]
+    assert record["status"] == "success"
+    assert record["scan_pages"] == [3]
+    assert record["scan_render_failures"][0]["page"] == 3
+    assert "SECRETKEY" not in record["scan_render_failures"][0]["reason"]
+    content = seen[0]["messages"][1]["content"]
+    assert not any(part.get("type") == "image_url" for part in content)
+
+
+def test_fake_adapter_uneven_chunk_records_and_single_aggregation():
+    doc = _rfp_fixture_doc()
+    rules = [{"id": f"r{p}", "evidence": [
+        {"role": "rfp", "page": p, "snippet": "x"}]} for p in (1, 3, 5)]
+    adapter = FakeFileAdapter(
+        data={"rfp": {"rules": rules, "facts": []}}, pages_per_request=2)
+    raw = adapter.extract_document(doc)
+    assert len(raw["rules"]) == 3
+    assert [(r["page_start"], r["page_end"]) for r in raw["chunk_records"]] == [
+        (1, 2), (3, 4), (5, 5)]
+    assert [r["rules_count"] for r in raw["chunk_records"]] == [1, 1, 1]
+    scan = FakeFileAdapter(data={"bid": {"rules": [], "facts": []}},
+                           pages_per_request=2)
+    scan_raw = scan.extract_document(scan_doc())
+    assert scan_raw["chunk_records"][1]["scan_pages"] == [3]
+
+
+def test_fake_adapter_error_and_out_of_range_records_are_bounded():
+    doc = scan_doc()
+    adapter = FakeFileAdapter(data={"bid": {"error": "boom " + "y" * 400}})
+    with pytest.raises(ModelError) as caught:
+        adapter.extract_document(doc)
+    record = caught.value.chunk_records[0].to_dict()
+    assert record["status"] == "failed"
+    assert record["reason_code"] == "fake_error"
+    assert len(record["reason"]) <= 240
+    assert caught.value.partial == {
+        "rules": [], "facts": [], "image_candidates": []}
+    bad = FakeFileAdapter(data={"bid": {"rules": [], "facts": [{
+        "id": "f", "kind": "bid_price",
+        "evidence": [{"role": "bid", "page": 99, "snippet": "x"}]}]}})
+    with pytest.raises(ModelError) as caught2:
+        bad.extract_document(doc)
+    assert caught2.value.chunk_records[0].reason_code == \
+        "page_outside_request_range"
