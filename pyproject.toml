@@ -1,0 +1,59 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "bidgate"
+version = "0.1.0"
+description = "PDF-first bid compliance checker: detected facts only, never green on unknown"
+# NOTE: root README.md is owned by a parallel session; add `readme = "README.md"`
+# after it lands so builds keep working in every worktree meanwhile.
+requires-python = ">=3.12"
+license = "MIT"
+authors = [{ name = "BidGate contributors" }]
+keywords = ["bid", "tender", "procurement", "pdf", "compliance"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+]
+dependencies = [
+    "pypdfium2>=4.30",
+    "Pillow>=10",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[dependency-groups]
+dev = ["pytest>=8"]
+fixtures = ["reportlab>=4", "Pillow>=10"]
+
+[project.scripts]
+bidgate = "bidgate.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/wskeei/BidGate"
+Repository = "https://github.com/wskeei/BidGate"
+Issues = "https://github.com/wskeei/BidGate/issues"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/bidgate"]
+
+# Keep local-only trees (private PDFs, vendored tooling, generated output)
+# out of the distribution no matter what the working tree contains.
+[tool.hatch.build.targets.sdist]
+exclude = [
+    "/招标文件参考",
+    "/pstack",
+    "/.agents",
+    "/tools",
+    "/dist",
+    "/.venv",
+    "*/__pycache__/*",
+    "*:Zone.Identifier",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
