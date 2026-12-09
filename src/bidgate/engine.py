@@ -30,7 +30,7 @@ from .models import ImageFieldConfirmation, parse_extraction, parse_image_field_
 from .pdfdoc import PdfInputError, load_pdf
 from .reports import (compute_fingerprint, created_at_utc, file_sha256, make_run_id,
                       persist_report, sanitize_model_config)
-from .risks import (RiskDiagnostic, ScopeAssessment, SupersessionResolution,
+from .risks import (RiskDiagnostic, SupersessionResolution,
                     assess_image_candidate, assess_scope_compatibility,
                     detect_explicit_replacements, extract_scope_tokens,
                     incorporate_backstop, parse_image_candidates,
