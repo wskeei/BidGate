@@ -8,7 +8,7 @@
 
 - MIT 许可证（`LICENSE`）和根目录说明文档：`README.md`、`CONTRIBUTING.md`、`SECURITY.md`、`CODE_OF_CONDUCT.md`。
 - GitHub 社区模板：Bug 与功能请求 Issue 模板、Pull Request 模板。
-- CI 与依赖更新配置：最小权限的测试与构建流水线（已配置 ruff 时运行 lint），以及 uv 与 GitHub Actions 的 Dependabot 配置。CI 不包含发布密钥，不自动发布到 PyPI。
+- CI 与依赖更新配置：最小权限的测试、lint 与构建流水线，以及 uv 与 GitHub Actions 的 Dependabot 配置。CI 不包含发布密钥，不自动发布到 PyPI。
 - 合成测试样本及生成脚本（`tests/fixtures/`）。样本中的实体与金额为虚构内容，不可投标。
 - 发布手册 `docs/releasing.md`，包含本地 `uv build`、检查和打标签步骤。
 

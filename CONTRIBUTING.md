@@ -63,7 +63,13 @@ uv run pytest -q
 
 ## Lint
 
-CI 在仓库配置了 ruff 时运行 `ruff check`，未配置时自动跳过。你本地验证时以 `pyproject.toml` 的实际配置为准。若你引入或修改 lint 配置，请同时更新 CI 并在 PR 里说明。
+CI 使用固定版本 ruff 运行下面的命令，检查范围是 `src` 和 `tests`，规则集是 `E4,E7,E9,F`。本地验证时运行同一条命令：
+
+```bash
+uvx --from ruff==0.17.6 ruff check --isolated --select E4,E7,E9,F src tests
+```
+
+修改规则集或 ruff 版本时，请同时更新 CI、本文档和根目录之外的发布说明（如有引用），并在 PR 里说明。
 
 ## 安全问题
 

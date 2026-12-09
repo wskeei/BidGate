@@ -89,6 +89,7 @@ uv build
 
 - `src/bidgate/`：检查引擎与命令行代码。
 - `tests/fixtures/`：合成投标样本、假模型响应和样本生成脚本。
+- [docs/architecture.md](docs/architecture.md)：架构说明。
 - [docs/usage.md](docs/usage.md)：使用说明。
 - [docs/evaluation.md](docs/evaluation.md)：评估说明。
 - `docs/releasing.md`：本地构建与发布流程。
