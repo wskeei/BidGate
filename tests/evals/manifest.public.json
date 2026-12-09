@@ -1,0 +1,883 @@
+{
+  "schema": 1,
+  "manifest_id": "public-synthetic-v1",
+  "corpus": "public-synthetic",
+  "cases": [
+    {
+      "case_id": "syn-clean",
+      "project_id": "synthetic-project-001",
+      "project_version": "v1",
+      "split": "dev",
+      "case_kind": "standard",
+      "repair_triplet": {
+        "triplet_id": "synthetic-missing-auth-1",
+        "role": "repaired"
+      },
+      "documents": {
+        "rfp": {
+          "path": "tests/fixtures/rfp.pdf",
+          "pages": 5,
+          "media": "text",
+          "doc_type": "full-rfp",
+          "sha256": "48807fd99de0dbba81bc7335e3322dedccb1ea59a9e30d6ce6e39cf40233aa7f"
+        },
+        "bid": {
+          "path": "tests/fixtures/bid_clean.pdf",
+          "pages": 4,
+          "media": "text",
+          "doc_type": "synthetic-bid",
+          "sha256": "7bc296879af03f188e6e7ffea0165f7cc97711a49383743078a97691ff3c1e1d"
+        }
+      },
+      "fake_model": "tests/fixtures/fake_responses/clean.json",
+      "fake_sha256": "a5f60e13bce149cf97fe91d4ea320e084188337ec907effca532fa92eb317eab",
+      "expected_status": "pass",
+      "expected_findings": [
+        {
+          "semantic_key": "price_limit",
+          "rule_id": "price_limit",
+          "kind": "price_limit",
+          "expected_status": "pass",
+          "mandatory": true,
+          "fatal": false,
+          "expected_reasons": [],
+          "expected_pages": {
+            "rfp": 2,
+            "bid": 2
+          },
+          "expected_evidence": [
+            {
+              "side": "rfp",
+              "page": 2,
+              "quote": "最高限价：10万元/年"
+            },
+            {
+              "side": "bid",
+              "page": 2,
+              "quote": "投标总价：95000元/年"
+            }
+          ]
+        },
+        {
+          "semantic_key": "authorization_required",
+          "rule_id": "authorization_required",
+          "kind": "required_material",
+          "expected_status": "pass",
+          "mandatory": true,
+          "fatal": false,
+          "expected_reasons": [],
+          "expected_pages": {
+            "rfp": 4,
+            "bid": 3
+          },
+          "expected_evidence": [
+            {
+              "side": "rfp",
+              "page": 4,
+              "quote": "投标文件必须包含授权书扫描件"
+            },
+            {
+              "side": "bid",
+              "page": 3,
+              "quote": "授权书"
+            }
+          ]
+        },
+        {
+          "semantic_key": "subcontract_evidence",
+          "rule_id": "subcontract_evidence",
+          "kind": "conditional_material",
+          "expected_status": "not_applicable",
+          "mandatory": true,
+          "fatal": false,
+          "expected_reasons": [
+            "condition_not_met"
+          ],
+          "expected_pages": {
+            "rfp": 3,
+            "bid": 4
+          },
+          "expected_evidence": [
+            {
+              "side": "rfp",
+              "page": 3,
+              "quote": "须提供分包承担主体的资质等级证明"
+            },
+            {
+              "side": "bid",
+              "page": 4,
+              "quote": "本投标文件不拟分包"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "case_id": "syn-over-limit",
+      "project_id": "synthetic-project-001",
+      "project_version": "v1",
+      "split": "dev",
+      "case_kind": "standard",
+      "repair_triplet": null,
+      "documents": {
+        "rfp": {
+          "path": "tests/fixtures/rfp.pdf",
+          "pages": 5,
+          "media": "text",
+          "doc_type": "full-rfp",
+          "sha256": "48807fd99de0dbba81bc7335e3322dedccb1ea59a9e30d6ce6e39cf40233aa7f"
+        },
+        "bid": {
+          "path": "tests/fixtures/bid_over_limit.pdf",
+          "pages": 4,
+          "media": "text",
+          "doc_type": "synthetic-bid",
+          "sha256": "c90f160ca65413039f4f7e273e241f6ee45528c554de6403c72fd0aa7975b61c"
+        }
+      },
+      "fake_model": "tests/fixtures/fake_responses/over_limit.json",
+      "fake_sha256": "fd9bab0980fbc28f6285c7b036306ea281f56b4f985a450ab5712ade9718931f",
+      "expected_status": "fail",
+      "expected_findings": [
+        {
+          "semantic_key": "price_limit",
+          "rule_id": "price_limit",
+          "kind": "price_limit",
+          "expected_status": "fail",
+          "mandatory": true,
+          "fatal": true,
+          "expected_reasons": [
+            "price_exceeds_limit"
+          ],
+          "expected_pages": {
+            "rfp": 2,
+            "bid": 2
+          },
+          "expected_evidence": [
+            {
+              "side": "rfp",
+              "page": 2,
+              "quote": "最高限价：10万元/年"
+            },
+            {
+              "side": "bid",
+              "page": 2,
+              "quote": "投标总价：120000元/年"
+            }
+          ]
+        },
+        {
+          "semantic_key": "authorization_required",
+          "rule_id": "authorization_required",
+          "kind": "required_material",
+          "expected_status": "pass",
+          "mandatory": true,
+          "fatal": false,
+          "expected_reasons": [],
+          "expected_pages": {
+            "rfp": 4,
+            "bid": 3
+          },
+          "expected_evidence": [
+            {
+              "side": "rfp",
+              "page": 4,
+              "quote": "投标文件必须包含授权书扫描件"
+            },
+            {
+              "side": "bid",
+              "page": 3,
+              "quote": "授权书"
+            }
+          ]
+        },
+        {
+          "semantic_key": "subcontract_evidence",
+          "rule_id": "subcontract_evidence",
+          "kind": "conditional_material",
+          "expected_status": "not_applicable",
+          "mandatory": true,
+          "fatal": false,
+          "expected_reasons": [
+            "condition_not_met"
+          ],
+          "expected_pages": {
+            "rfp": 3,
+            "bid": 4
+          },
+          "expected_evidence": [
+            {
+              "side": "rfp",
+              "page": 3,
+              "quote": "须提供分包承担主体的资质等级证明"
+            },
+            {
+              "side": "bid",
+              "page": 4,
+              "quote": "本投标文件不拟分包"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "case_id": "syn-missing-auth",
+      "project_id": "synthetic-project-001",
+      "project_version": "v1",
+      "split": "dev",
+      "case_kind": "standard",
+      "repair_triplet": {
+        "triplet_id": "synthetic-missing-auth-1",
+        "role": "broken"
+      },
+      "documents": {
+        "rfp": {
+          "path": "tests/fixtures/rfp.pdf",
+          "pages": 5,
+          "media": "text",
+          "doc_type": "full-rfp",
+          "sha256": "48807fd99de0dbba81bc7335e3322dedccb1ea59a9e30d6ce6e39cf40233aa7f"
+        },
+        "bid": {
+          "path": "tests/fixtures/bid_missing_auth.pdf",
+          "pages": 4,
+          "media": "text",
+          "doc_type": "synthetic-bid",
+          "sha256": "d7d05dd9e14c4765e176a3bf6ccbd90550b6c0639f0503e6a4622ad0061a6f56"
+        }
+      },
+      "fake_model": "tests/fixtures/fake_responses/missing_auth.json",
+      "fake_sha256": "76238ff2264681bb90d9ebba25e18538bbb6089f34d1ea750b46adc032d4b3d5",
+      "expected_status": "fail",
+      "expected_findings": [
+        {
+          "semantic_key": "price_limit",
+          "rule_id": "price_limit",
+          "kind": "price_limit",
+          "expected_status": "pass",
+          "mandatory": true,
+          "fatal": false,
+          "expected_reasons": [],
+          "expected_pages": {
+            "rfp": 2,
+            "bid": 2
+          },
+          "expected_evidence": [
+            {
+              "side": "rfp",
+              "page": 2,
+              "quote": "最高限价：10万元/年"
+            },
+            {
+              "side": "bid",
+              "page": 2,
+              "quote": "投标总价：95000元/年"
+            }
+          ]
+        },
+        {
+          "semantic_key": "authorization_required",
+          "rule_id": "authorization_required",
+          "kind": "required_material",
+          "expected_status": "fail",
+          "mandatory": true,
+          "fatal": true,
+          "expected_reasons": [
+            "missing_required_material"
+          ],
+          "expected_pages": {
+            "rfp": 4,
+            "bid": 3
+          },
+          "expected_evidence": [
+            {
+              "side": "rfp",
+              "page": 4,
+              "quote": "投标文件必须包含授权书扫描件"
+            },
+            {
+              "side": "bid",
+              "page": 3,
+              "quote": "授权书：未提供"
+            }
+          ]
+        },
+        {
+          "semantic_key": "subcontract_evidence",
+          "rule_id": "subcontract_evidence",
+          "kind": "conditional_material",
+          "expected_status": "not_applicable",
+          "mandatory": true,
+          "fatal": false,
+          "expected_reasons": [
+            "condition_not_met"
+          ],
+          "expected_pages": {
+            "rfp": 3,
+            "bid": 4
+          },
+          "expected_evidence": [
+            {
+              "side": "rfp",
+              "page": 3,
+              "quote": "须提供分包承担主体的资质等级证明"
+            },
+            {
+              "side": "bid",
+              "page": 4,
+              "quote": "本投标文件不拟分包"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "case_id": "syn-missing-auth-restored",
+      "project_id": "synthetic-project-001",
+      "project_version": "v1",
+      "split": "dev",
+      "case_kind": "standard",
+      "repair_triplet": {
+        "triplet_id": "synthetic-missing-auth-1",
+        "role": "restored"
+      },
+      "documents": {
+        "rfp": {
+          "path": "tests/fixtures/rfp.pdf",
+          "pages": 5,
+          "media": "text",
+          "doc_type": "full-rfp",
+          "sha256": "48807fd99de0dbba81bc7335e3322dedccb1ea59a9e30d6ce6e39cf40233aa7f"
+        },
+        "bid": {
+          "path": "tests/fixtures/bid_missing_auth.pdf",
+          "pages": 4,
+          "media": "text",
+          "doc_type": "synthetic-bid",
+          "sha256": "d7d05dd9e14c4765e176a3bf6ccbd90550b6c0639f0503e6a4622ad0061a6f56"
+        }
+      },
+      "fake_model": "tests/fixtures/fake_responses/missing_auth.json",
+      "fake_sha256": "76238ff2264681bb90d9ebba25e18538bbb6089f34d1ea750b46adc032d4b3d5",
+      "expected_status": "fail",
+      "expected_findings": [
+        {
+          "semantic_key": "price_limit",
+          "rule_id": "price_limit",
+          "kind": "price_limit",
+          "expected_status": "pass",
+          "mandatory": true,
+          "fatal": false,
+          "expected_reasons": [],
+          "expected_pages": {
+            "rfp": 2,
+            "bid": 2
+          },
+          "expected_evidence": [
+            {
+              "side": "rfp",
+              "page": 2,
+              "quote": "最高限价：10万元/年"
+            },
+            {
+              "side": "bid",
+              "page": 2,
+              "quote": "投标总价：95000元/年"
+            }
+          ]
+        },
+        {
+          "semantic_key": "authorization_required",
+          "rule_id": "authorization_required",
+          "kind": "required_material",
+          "expected_status": "fail",
+          "mandatory": true,
+          "fatal": true,
+          "expected_reasons": [
+            "missing_required_material"
+          ],
+          "expected_pages": {
+            "rfp": 4,
+            "bid": 3
+          },
+          "expected_evidence": [
+            {
+              "side": "rfp",
+              "page": 4,
+              "quote": "投标文件必须包含授权书扫描件"
+            },
+            {
+              "side": "bid",
+              "page": 3,
+              "quote": "授权书：未提供"
+            }
+          ]
+        },
+        {
+          "semantic_key": "subcontract_evidence",
+          "rule_id": "subcontract_evidence",
+          "kind": "conditional_material",
+          "expected_status": "not_applicable",
+          "mandatory": true,
+          "fatal": false,
+          "expected_reasons": [
+            "condition_not_met"
+          ],
+          "expected_pages": {
+            "rfp": 3,
+            "bid": 4
+          },
+          "expected_evidence": [
+            {
+              "side": "rfp",
+              "page": 3,
+              "quote": "须提供分包承担主体的资质等级证明"
+            },
+            {
+              "side": "bid",
+              "page": 4,
+              "quote": "本投标文件不拟分包"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "case_id": "syn-bad-evidence",
+      "project_id": "synthetic-project-001",
+      "project_version": "v1",
+      "split": "dev",
+      "case_kind": "standard",
+      "repair_triplet": null,
+      "documents": {
+        "rfp": {
+          "path": "tests/fixtures/rfp.pdf",
+          "pages": 5,
+          "media": "text",
+          "doc_type": "full-rfp",
+          "sha256": "48807fd99de0dbba81bc7335e3322dedccb1ea59a9e30d6ce6e39cf40233aa7f"
+        },
+        "bid": {
+          "path": "tests/fixtures/bid_clean.pdf",
+          "pages": 4,
+          "media": "text",
+          "doc_type": "synthetic-bid",
+          "sha256": "7bc296879af03f188e6e7ffea0165f7cc97711a49383743078a97691ff3c1e1d"
+        }
+      },
+      "fake_model": "tests/fixtures/fake_responses/bad_evidence.json",
+      "fake_sha256": "6c9cb2fc30d234011385b8cfe19cf5f7214fbaede52d8eaae696dfbe7a544470",
+      "expected_status": "incomplete",
+      "expected_findings": [
+        {
+          "semantic_key": "price_limit",
+          "rule_id": "price_limit",
+          "kind": "price_limit",
+          "expected_status": "unknown",
+          "mandatory": true,
+          "fatal": false,
+          "expected_reasons": [
+            "fact_evidence_not_grounded"
+          ],
+          "expected_pages": {
+            "rfp": 2,
+            "bid": 2
+          },
+          "expected_evidence": [
+            {
+              "side": "rfp",
+              "page": 2,
+              "quote": "最高限价：10万元/年"
+            },
+            {
+              "side": "bid",
+              "page": 2,
+              "quote": "投标总价：95000元/年"
+            }
+          ]
+        },
+        {
+          "semantic_key": "authorization_required",
+          "rule_id": "authorization_required",
+          "kind": "required_material",
+          "expected_status": "pass",
+          "mandatory": true,
+          "fatal": false,
+          "expected_reasons": [],
+          "expected_pages": {
+            "rfp": 4,
+            "bid": 3
+          },
+          "expected_evidence": [
+            {
+              "side": "rfp",
+              "page": 4,
+              "quote": "投标文件必须包含授权书扫描件"
+            },
+            {
+              "side": "bid",
+              "page": 3,
+              "quote": "授权书"
+            }
+          ]
+        },
+        {
+          "semantic_key": "subcontract_evidence",
+          "rule_id": "subcontract_evidence",
+          "kind": "conditional_material",
+          "expected_status": "not_applicable",
+          "mandatory": true,
+          "fatal": false,
+          "expected_reasons": [
+            "condition_not_met"
+          ],
+          "expected_pages": {
+            "rfp": 3,
+            "bid": 4
+          },
+          "expected_evidence": [
+            {
+              "side": "rfp",
+              "page": 3,
+              "quote": "须提供分包承担主体的资质等级证明"
+            },
+            {
+              "side": "bid",
+              "page": 4,
+              "quote": "本投标文件不拟分包"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "case_id": "syn-omission-missing-auth",
+      "project_id": "synthetic-project-001",
+      "project_version": "v1",
+      "split": "dev",
+      "case_kind": "deliberate-omission",
+      "repair_triplet": null,
+      "documents": {
+        "rfp": {
+          "path": "tests/fixtures/rfp.pdf",
+          "pages": 5,
+          "media": "text",
+          "doc_type": "full-rfp",
+          "sha256": "48807fd99de0dbba81bc7335e3322dedccb1ea59a9e30d6ce6e39cf40233aa7f"
+        },
+        "bid": {
+          "path": "tests/fixtures/bid_missing_auth.pdf",
+          "pages": 4,
+          "media": "text",
+          "doc_type": "synthetic-bid",
+          "sha256": "d7d05dd9e14c4765e176a3bf6ccbd90550b6c0639f0503e6a4622ad0061a6f56"
+        }
+      },
+      "fake_mutation": {
+        "base": "tests/fixtures/fake_responses/missing_auth.json",
+        "omit_rule_ids": [
+          "authorization_required"
+        ],
+        "omit_fact_ids": [],
+        "sha256": "76238ff2264681bb90d9ebba25e18538bbb6089f34d1ea750b46adc032d4b3d5"
+      },
+      "expected_status": "fail",
+      "expected_findings": [
+        {
+          "semantic_key": "price_limit",
+          "rule_id": "price_limit",
+          "kind": "price_limit",
+          "expected_status": "pass",
+          "mandatory": true,
+          "fatal": false,
+          "expected_reasons": [],
+          "expected_pages": {
+            "rfp": 2,
+            "bid": 2
+          },
+          "expected_evidence": [
+            {
+              "side": "rfp",
+              "page": 2,
+              "quote": "最高限价：10万元/年"
+            },
+            {
+              "side": "bid",
+              "page": 2,
+              "quote": "投标总价：95000元/年"
+            }
+          ]
+        },
+        {
+          "semantic_key": "authorization_required",
+          "rule_id": "authorization_required",
+          "kind": "required_material",
+          "expected_status": "fail",
+          "mandatory": true,
+          "fatal": true,
+          "expected_reasons": [
+            "missing_required_material"
+          ],
+          "expected_pages": {
+            "rfp": 4,
+            "bid": 3
+          },
+          "expected_evidence": [
+            {
+              "side": "rfp",
+              "page": 4,
+              "quote": "投标文件必须包含授权书扫描件"
+            },
+            {
+              "side": "bid",
+              "page": 3,
+              "quote": "授权书：未提供"
+            }
+          ]
+        },
+        {
+          "semantic_key": "subcontract_evidence",
+          "rule_id": "subcontract_evidence",
+          "kind": "conditional_material",
+          "expected_status": "not_applicable",
+          "mandatory": true,
+          "fatal": false,
+          "expected_reasons": [
+            "condition_not_met"
+          ],
+          "expected_pages": {
+            "rfp": 3,
+            "bid": 4
+          },
+          "expected_evidence": [
+            {
+              "side": "rfp",
+              "page": 3,
+              "quote": "须提供分包承担主体的资质等级证明"
+            },
+            {
+              "side": "bid",
+              "page": 4,
+              "quote": "本投标文件不拟分包"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "case_id": "syn-subcontract-missing",
+      "project_id": "synthetic-project-001",
+      "project_version": "v1",
+      "split": "dev",
+      "case_kind": "standard",
+      "repair_triplet": null,
+      "documents": {
+        "rfp": {
+          "path": "tests/fixtures/rfp.pdf",
+          "pages": 5,
+          "media": "text",
+          "doc_type": "full-rfp",
+          "sha256": "48807fd99de0dbba81bc7335e3322dedccb1ea59a9e30d6ce6e39cf40233aa7f"
+        },
+        "bid": {
+          "path": "tests/fixtures/bid_subcontract_missing.pdf",
+          "pages": 4,
+          "media": "text",
+          "doc_type": "synthetic-bid",
+          "sha256": "419a3afbee3ca75d8942080496d50ab57f03a19ce7c85ef6fae196de1d16a1c9"
+        }
+      },
+      "fake_model": "tests/fixtures/fake_responses/subcontract_missing.json",
+      "fake_sha256": "f34d7dd76763f899422278bbdab5657cb1b24aef9452038428a575885ec9b1e5",
+      "expected_status": "fail",
+      "expected_findings": [
+        {
+          "semantic_key": "price_limit",
+          "rule_id": "price_limit",
+          "kind": "price_limit",
+          "expected_status": "pass",
+          "mandatory": true,
+          "fatal": false,
+          "expected_reasons": [],
+          "expected_pages": {
+            "rfp": 2,
+            "bid": 2
+          },
+          "expected_evidence": [
+            {
+              "side": "rfp",
+              "page": 2,
+              "quote": "最高限价：10万元/年"
+            },
+            {
+              "side": "bid",
+              "page": 2,
+              "quote": "投标总价：95000元/年"
+            }
+          ]
+        },
+        {
+          "semantic_key": "authorization_required",
+          "rule_id": "authorization_required",
+          "kind": "required_material",
+          "expected_status": "pass",
+          "mandatory": true,
+          "fatal": false,
+          "expected_reasons": [],
+          "expected_pages": {
+            "rfp": 4,
+            "bid": 3
+          },
+          "expected_evidence": [
+            {
+              "side": "rfp",
+              "page": 4,
+              "quote": "投标文件必须包含授权书扫描件"
+            },
+            {
+              "side": "bid",
+              "page": 3,
+              "quote": "授权书"
+            }
+          ]
+        },
+        {
+          "semantic_key": "subcontract_evidence",
+          "rule_id": "subcontract_evidence",
+          "kind": "conditional_material",
+          "expected_status": "fail",
+          "mandatory": true,
+          "fatal": true,
+          "expected_reasons": [
+            "missing_conditional_material"
+          ],
+          "expected_pages": {
+            "rfp": 3,
+            "bid": 4
+          },
+          "expected_evidence": [
+            {
+              "side": "rfp",
+              "page": 3,
+              "quote": "须提供分包承担主体的资质等级证明"
+            },
+            {
+              "side": "bid",
+              "page": 4,
+              "quote": "分包承担主体资质证明：未提供"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "case_id": "syn-scan-unreadable",
+      "project_id": "synthetic-project-001",
+      "project_version": "v1",
+      "split": "dev",
+      "case_kind": "standard",
+      "repair_triplet": null,
+      "documents": {
+        "rfp": {
+          "path": "tests/fixtures/rfp.pdf",
+          "pages": 5,
+          "media": "text",
+          "doc_type": "full-rfp",
+          "sha256": "48807fd99de0dbba81bc7335e3322dedccb1ea59a9e30d6ce6e39cf40233aa7f"
+        },
+        "bid": {
+          "path": "tests/fixtures/bid_scan_unreadable.pdf",
+          "pages": 4,
+          "media": "mixed",
+          "media_detail": "page 3 scan-image; pages 1-2 and 4 text",
+          "doc_type": "synthetic-bid",
+          "sha256": "b72042b87d53228be71db0ecd3827c282b80aeff8b58027ca4dbb88e10db4c17"
+        }
+      },
+      "fake_model": "tests/fixtures/fake_responses/scan_unreadable.json",
+      "fake_sha256": "a5f60e13bce149cf97fe91d4ea320e084188337ec907effca532fa92eb317eab",
+      "expected_status": "incomplete",
+      "expected_findings": [
+        {
+          "semantic_key": "price_limit",
+          "rule_id": "price_limit",
+          "kind": "price_limit",
+          "expected_status": "pass",
+          "mandatory": true,
+          "fatal": false,
+          "expected_reasons": [],
+          "expected_pages": {
+            "rfp": 2,
+            "bid": 2
+          },
+          "expected_evidence": [
+            {
+              "side": "rfp",
+              "page": 2,
+              "quote": "最高限价：10万元/年"
+            },
+            {
+              "side": "bid",
+              "page": 2,
+              "quote": "投标总价：95000元/年"
+            }
+          ]
+        },
+        {
+          "semantic_key": "authorization_required",
+          "rule_id": "authorization_required",
+          "kind": "required_material",
+          "expected_status": "unknown",
+          "mandatory": true,
+          "fatal": false,
+          "expected_reasons": [
+            "fact_evidence_not_grounded"
+          ],
+          "expected_pages": {
+            "rfp": 4,
+            "bid": 3
+          },
+          "expected_evidence": [
+            {
+              "side": "rfp",
+              "page": 4,
+              "quote": "投标文件必须包含授权书扫描件"
+            },
+            {
+              "side": "bid",
+              "page": 3,
+              "quote": "授权书"
+            }
+          ]
+        },
+        {
+          "semantic_key": "subcontract_evidence",
+          "rule_id": "subcontract_evidence",
+          "kind": "conditional_material",
+          "expected_status": "not_applicable",
+          "mandatory": true,
+          "fatal": false,
+          "expected_reasons": [
+            "condition_not_met"
+          ],
+          "expected_pages": {
+            "rfp": 3,
+            "bid": 4
+          },
+          "expected_evidence": [
+            {
+              "side": "rfp",
+              "page": 3,
+              "quote": "须提供分包承担主体的资质等级证明"
+            },
+            {
+              "side": "bid",
+              "page": 4,
+              "quote": "本投标文件不拟分包"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
