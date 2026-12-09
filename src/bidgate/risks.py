@@ -961,12 +961,12 @@ def resolve_supersession(main_instances, claims, main_doc: PdfDoc,
                     "replacement source document was not supplied for grounding",
                     "supply the addendum document named by the claim, then re-run",
                     all_repl_sources))
-                effective_instances[target_id] = [(original_rule, original_doc)]
+                effective_instances[target_id] = list(instances_by_id[target_id])
             else:
                 effective_instances[target_id] = [(new_rule, add_doc)]
         else:
             conflicts.add(target_id)
-            both_instances: list[tuple[Rule, PdfDoc]] = [(original_rule, original_doc)]
+            both_instances: list[tuple[Rule, PdfDoc]] = list(instances_by_id[target_id])
             for c in replacements:
                 add_doc = addendum_docs.get(c.source_label)
                 if add_doc is not None:
