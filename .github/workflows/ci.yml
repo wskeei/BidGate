@@ -23,7 +23,7 @@ jobs:
         with:
           enable-cache: true
       - name: 运行 ruff
-        run: uvx --from ruff==0.17.6 ruff check --isolated --select E4,E7,E9,F src tests
+        run: uvx --from ruff==0.17.6 ruff check --isolated --select E4,E7,E9,F src tests scripts/feedback
 
   test:
     name: Test（Python 3.12，离线）
@@ -31,6 +31,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
