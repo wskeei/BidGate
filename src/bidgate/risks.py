@@ -197,6 +197,29 @@ def _classify(clause: _Clause, spec: _MaterialSpec) -> set[str]:
     return flags
 
 
+def _adjacent_within_page_clauses(by_page: dict[int, list[_Segment]]) -> list[_Clause]:
+    """Join an unterminated condition tail to the next segment on its page.
+
+    The same split the cross-page join handles also occurs inside one
+    page when extracted lines break a clause: "条件条款（分包）：投标人
+    拟分包的，" followed by "须提供分包承担主体的资质等级证明；". Without
+    this join the required segment alone reads as an unconditional
+    requirement and the agreed model+backstop rule stays conflicted.
+    """
+    clauses: list[_Clause] = []
+    for segs in by_page.values():
+        for index, left in enumerate(segs[:-1]):
+            if re.search(r"投标人拟分包的[，,]?$", left.compact) or (
+                    "拟分包的" in left.compact
+                    and not left.compact.endswith(("。", "；"))):
+                for seg in segs[index + 1:index + 5]:
+                    if any(_has_term(seg.compact, s) and _is_required(seg.compact, s)
+                           for s in MATERIAL_SPECS):
+                        clauses.append(_Clause(fragments=(left, seg)))
+                        break
+    return clauses
+
+
 def _cross_page_clauses(doc: PdfDoc,
                         by_page: dict[int, list[_Segment]]) -> list[_Clause]:
     clauses: list[_Clause] = []
@@ -293,7 +316,7 @@ def scan_high_risk_backstop(doc: PdfDoc) -> BackstopExtraction:
     by_page = _segments(doc)
     within = [_Clause(fragments=(s,)) for segs in by_page.values() for s in segs]
     cross = _cross_page_clauses(doc, by_page)
-    clauses = within + cross
+    clauses = within + cross + _adjacent_within_page_clauses(by_page)
     rules: list[Rule] = []
     diagnostics: list[RiskDiagnostic] = []
     conflicts: set[str] = set()
@@ -832,8 +855,10 @@ def resolve_supersession(main_instances, claims, main_doc: PdfDoc,
     target conflicted (finding unknown), and preserve both citations.
     """
     unique: dict[str, tuple[Rule, PdfDoc]] = {}
+    instances_by_id: dict[str, list[tuple[Rule, PdfDoc]]] = {}
     order: list[str] = []
     for rule, doc in main_instances:
+        instances_by_id.setdefault(rule.id, []).append((rule, doc))
         if rule.id not in unique:
             unique[rule.id] = (rule, doc)
             order.append(rule.id)
@@ -873,13 +898,23 @@ def resolve_supersession(main_instances, claims, main_doc: PdfDoc,
         by_target.setdefault(target_ids[0], []).append(claim)
 
     effective: dict[str, Rule] = {rid: unique[rid][0] for rid in order}
+    # Every instance per id stays available for grounding, so a rule
+    # quoted by both the model and the backstop (or in main and an
+    # addendum) keeps all of its citations unless a replacement applies.
     effective_instances: dict[str, list[tuple[Rule, PdfDoc]]] = {
-        rid: [(unique[rid][0], unique[rid][1])] for rid in order}
+        rid: list(instances_by_id[rid]) for rid in order}
     conflicts: set[str] = set(matched_targets)
     citations: dict[str, list[dict]] = {}
     for target_id, target_claims in by_target.items():
         original_rule, original_doc = unique[target_id]
-        original_sources = _original_sources([(original_rule, original_doc)])
+        seen_sources: set[tuple] = set()
+        original_sources = []
+        for source in _original_sources(instances_by_id[target_id]):
+            key = (source.get("label"), source.get("sha256"),
+                   source.get("page"), source.get("snippet"))
+            if key not in seen_sources:
+                seen_sources.add(key)
+                original_sources.append(source)
         matched_targets.add(target_id)
         replacements = [c for c in target_claims if c.replacement_rule]
         all_repl_sources: list[dict] = []
