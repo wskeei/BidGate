@@ -26,8 +26,11 @@ import pathlib
 import sys
 
 from .engine import run_check
+from .grounding import doc_sha256
+from .pdfdoc import load_pdf
 from .reports import DEFAULT_REPORT_DIR, compute_fingerprint, file_sha256, make_run_id
 from .reports import latest_report, load_report, validate_saved_report, verify_report
+from .risks import write_candidate_crop_from_report
 from .scope import unknown_scope
 
 
@@ -48,15 +51,28 @@ def build_parser() -> argparse.ArgumentParser:
                        help="directory for saved run reports (default: .bidgate/runs)")
     check.add_argument("--confirmations-file",
                        help="optional JSON file with lot/version confirmations")
+    check.add_argument("--as-of",
+                       help="ISO YYYY-MM-DD reference date for image-candidate "
+                            "expiry evaluation")
     check.add_argument("--json", action="store_true",
                        help="emit one structured JSON report only")
 
     report = sub.add_parser("report",
-                            help="show or verify a saved run report")
-    report.add_argument("action", choices=["show", "verify"],
-                        help="show RUN_ID, or verify [RUN_ID] (default: latest)")
+                            help="show, verify, or crop from a saved run report")
+    report.add_argument("action", choices=["show", "verify", "crop"],
+                        help="show RUN_ID, verify [RUN_ID] (default: latest), "
+                             "or crop a candidate from RUN_ID")
     report.add_argument("run_id", nargs="?",
-                        help="RUN_ID (required for show; verify defaults to latest)")
+                        help="RUN_ID (required for show and crop; verify "
+                             "defaults to latest)")
+    report.add_argument("candidate_id", nargs="?",
+                        help="CANDIDATE_ID (required for crop)")
+    report.add_argument("--output",
+                        help="crop PNG output path (required for crop)")
+    report.add_argument("--overwrite", action="store_true",
+                        help="overwrite an existing crop output file")
+    report.add_argument("--scale", type=float, default=1.5,
+                        help="crop render scale (default: 1.5)")
     report.add_argument("--report-dir", default=str(DEFAULT_REPORT_DIR),
                         help="directory holding saved run reports (default: .bidgate/runs)")
     report.add_argument("--json", action="store_true",
@@ -74,6 +90,24 @@ def _print_human(report: dict) -> None:
     if scope:
         print(f"scope: {scope.get('category')} complete={scope.get('complete')} "
               f"reasons={','.join(scope.get('reasons') or []) or '-'}")
+    candidates = report.get("image_candidates") or []
+    if candidates:
+        summary = ",".join(
+            f"{item.get('candidate_id')}:{item.get('status')}"
+            for item in candidates if isinstance(item, dict))
+        print(f"image_candidates: {len(candidates)} {summary}".rstrip())
+    records = (report.get("supersession") or {}).get("records") or []
+    for record in records:
+        if isinstance(record, dict):
+            print(f"supersession: {record.get('target_rule_id')} "
+                  f"{record.get('status')} reasons={record.get('reason')}")
+    risk_codes: list[str] = []
+    for diagnostic in report.get("risk_diagnostics") or []:
+        if isinstance(diagnostic, dict) and diagnostic.get("code"):
+            if diagnostic["code"] not in risk_codes:
+                risk_codes.append(diagnostic["code"])
+    if risk_codes:
+        print(f"risk_diagnostics: {','.join(risk_codes)}")
     if report.get("report_path"):
         print(f"report_path: {report['report_path']}")
     print(report["disclaimer"])
@@ -181,10 +215,79 @@ def _not_found_diagnostics() -> dict:
             "current_fingerprint": None, "sources": []}
 
 
+def _crop_failure(args, reasons, status="invalid") -> int:
+    diagnostics = {
+        "valid": False, "stale": status == "stale", "status": status,
+        "reasons": list(reasons), "run_id": getattr(args, "run_id", None),
+        "candidate_id": getattr(args, "candidate_id", None)}
+    if getattr(args, "output", None):
+        diagnostics["path"] = args.output
+    _print_diagnostics(diagnostics, args.json)
+    return 2
+
+
+def _run_report_crop(args) -> int:
+    run_id = args.run_id
+    if not run_id:
+        return _crop_failure(args, ["missing_run_id"])
+    if not args.candidate_id:
+        return _crop_failure(args, ["missing_candidate_id"])
+    if not args.output:
+        return _crop_failure(args, ["missing_output"])
+    try:
+        report = load_report(args.report_dir, run_id)
+    except Exception as exc:
+        diagnostics = validate_saved_report(args.report_dir, run_id)
+        if diagnostics.get("status") == "ok":
+            diagnostics = {**diagnostics, "valid": False, "status": "invalid",
+                           "reasons": [f"report_unreadable: {exc}"]}
+        diagnostics = {**diagnostics,
+                       "candidate_id": args.candidate_id}
+        _print_diagnostics(diagnostics, args.json)
+        return 2
+    diagnostics = verify_report(report)
+    if not diagnostics.get("valid"):
+        saved = validate_saved_report(args.report_dir, run_id)
+        saved = {**saved, "candidate_id": args.candidate_id}
+        _print_diagnostics(saved, args.json)
+        return 2
+    docs_by_label: dict = {}
+    try:
+        for source in (report.get("inputs") or {}).get("sources") or []:
+            label = source.get("label") or source.get("id")
+            doc = load_pdf(pathlib.Path(source["path"]), source.get("role"), label)
+            if source.get("sha256") and doc_sha256(doc) != source["sha256"]:
+                return _crop_failure(
+                    args, [f"source_changed:{label}"], status="stale")
+            docs_by_label[label] = doc
+            if source.get("id") and source["id"] != label:
+                docs_by_label[source["id"]] = doc
+    except Exception as exc:
+        return _crop_failure(args, [f"crop_source_unreadable: {exc}"])
+    try:
+        result = write_candidate_crop_from_report(
+            report, args.candidate_id, docs_by_label, args.output,
+            scale=args.scale, overwrite=args.overwrite)
+    except Exception as exc:
+        return _crop_failure(args, [f"crop_failed: {exc}"])
+    if args.json:
+        print(json.dumps(
+            {"valid": True, "status": "ok", "run_id": run_id,
+             "candidate_id": args.candidate_id, **result},
+            ensure_ascii=False, indent=2))
+    else:
+        print(f"crop: {result['path']}")
+        print(f"crop_png_sha256: {result['crop_png_sha256']}")
+        print(f"source: {result.get('source_label')} page={result.get('page')}")
+    return 0
+
+
 def _run_report(args) -> int:
     mode = args.action
     run_id = args.run_id
     report_dir = args.report_dir
+    if mode == "crop":
+        return _run_report_crop(args)
     if mode == "verify":
         target = run_id or _latest_run_id(report_dir)
         diagnostics = (_not_found_diagnostics() if target is None
@@ -251,6 +354,7 @@ def main(argv: list[str] | None = None) -> int:
         attachments=[pathlib.Path(p) for p in args.attachment],
         confirmations=confirmations,
         report_dir=pathlib.Path(args.report_dir),
+        as_of=args.as_of,
     )
     if args.json:
         print(json.dumps(report, ensure_ascii=False, indent=2))

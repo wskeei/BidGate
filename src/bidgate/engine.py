@@ -17,17 +17,25 @@ scope is incomplete; everything else unfinished is ``incomplete``.
 """
 from __future__ import annotations
 
+import dataclasses
+import datetime
 import os
 import pathlib
 import re
 
 from . import checks
-from .grounding import ground_all
+from .grounding import doc_sha256, ground_all
 from .model import ModelError, adapter_info, create_adapter
-from .models import parse_extraction
+from .models import ImageFieldConfirmation, parse_extraction, parse_image_field_confirmation
 from .pdfdoc import PdfInputError, load_pdf
 from .reports import (compute_fingerprint, created_at_utc, file_sha256, make_run_id,
                       persist_report, sanitize_model_config)
+from .risks import (RiskDiagnostic, SupersessionResolution,
+                    assess_image_candidate, assess_scope_compatibility,
+                    detect_explicit_replacements, extract_scope_tokens,
+                    incorporate_backstop, parse_image_candidates,
+                    promoted_material_fact, resolve_supersession,
+                    semantic_split_conflicts)
 from .scope import classify_scope, unknown_scope
 
 DISCLAIMER = (
@@ -71,6 +79,29 @@ NEXT_ACTIONS_BY_REASON = {
     "amount_not_established_from_evidence": "No supported amount+unit with the "
                                             "expected label was found in the cited "
                                             "evidence. Correct the bid PDF and rerun.",
+    "material_waived_by_explicit_replacement": "The cited addendum explicitly "
+                                               "replaces this requirement; keep the "
+                                               "addendum citation with the bid record.",
+    "waived_material_requires_explicit_addendum_replacement": "Only an explicit "
+                                                              "compatible addendum "
+                                                              "replacement can waive "
+                                                              "this material; supply "
+                                                              "that addendum or the "
+                                                              "material, then rerun.",
+    "ambiguous_exception_applicability": "Manually verify whether the cited "
+                                         "exception applies on the cited pages, "
+                                         "then rerun.",
+    "ambiguous_condition": "Manually verify whether the cited condition is met "
+                           "on the cited pages, then rerun.",
+    "unit_incompatible": "Correct the amount unit/currency/period so the bid "
+                         "and limit use the same unit, then rerun.",
+    "invalid_amount": "Correct the cited amount to a valid positive amount, "
+                      "then rerun.",
+    "unsupported_unit": "Use a supported amount unit in the cited evidence, "
+                        "then rerun.",
+    "conflicting_values_in_evidence": "Resolve the conflicting amounts in the "
+                                      "cited evidence so one value remains, "
+                                      "then rerun.",
 }
 
 _NEXT_ACTION_BY_STATUS = {
@@ -152,12 +183,14 @@ def _load_docs(specs):
     return docs, errors
 
 
-def _documents_summary(docs) -> list[dict]:
+def _documents_summary(docs, chunks_by_label=None) -> list[dict]:
+    chunks_by_label = chunks_by_label or {}
     return [
         {"label": d.label, "role": d.role, "file": d.file_name,
          "pages": len(d.pages),
          "scan_like_pages": [p.page for p in d.pages if p.scan_like],
-         "low_text_pages": [p.page for p in d.pages if p.low_text]}
+         "low_text_pages": [p.page for p in d.pages if p.low_text],
+         "chunks": list(chunks_by_label.get(d.label, []))}
         for d in docs
     ]
 
@@ -173,14 +206,18 @@ def _pages_summary(docs) -> list[dict]:
 
 def _make_coverage(docs, scope, *, rules_extracted=0, facts_extracted=0,
                    findings_counts=None, evidence_rejected=0, failures=None,
-                   reasons=None, extraction=None, complete=False):
+                   reasons=None, extraction=None, complete=False,
+                   chunks_by_label=None):
     reasons = reasons if reasons is not None else []
     failures = failures if failures is not None else []
     extraction = extraction if extraction is not None else []
+    chunks_by_label = chunks_by_label or {}
     processing = {
-        "documents": _documents_summary(docs),
+        "documents": _documents_summary(docs, chunks_by_label),
         "pages": _pages_summary(docs),
         "extraction": extraction,
+        "chunks": [record for doc in docs
+                   for record in chunks_by_label.get(doc.label, [])],
         "rules_extracted": rules_extracted,
         "facts_extracted": facts_extracted,
         "evidence_rejected": evidence_rejected,
@@ -216,6 +253,88 @@ def _split_conflicts(instances):
             conflicts.add(item_id)
         unique.append(group[0][0])
     return unique, frozenset(conflicts)
+
+
+def _normalize_chunk_records(records) -> list[dict]:
+    out: list[dict] = []
+    for record in records or ():
+        if isinstance(record, dict):
+            out.append(dict(record))
+        elif hasattr(record, "to_dict"):
+            try:
+                converted = record.to_dict()
+            except Exception:
+                continue
+            if isinstance(converted, dict):
+                out.append(dict(converted))
+    return out
+
+
+def _chunk_records_from_raw(raw, adapter) -> list[dict]:
+    if isinstance(raw, dict) and "chunk_records" in raw:
+        return _normalize_chunk_records(raw.get("chunk_records"))
+    return _normalize_chunk_records(getattr(adapter, "chunk_records", ()))
+
+
+def _chunk_records_from_error(exc, adapter) -> list[dict]:
+    records = _normalize_chunk_records(getattr(exc, "chunk_records", ()))
+    if records:
+        return records
+    return _normalize_chunk_records(getattr(adapter, "chunk_records", ()))
+
+
+def _parse_as_of(value, diagnostics: list) -> datetime.date | None:
+    if value is None:
+        return None
+    parsed = None
+    if isinstance(value, datetime.datetime):
+        parsed = value.date()
+    elif isinstance(value, datetime.date):
+        parsed = value
+    elif isinstance(value, str) and value.strip():
+        try:
+            parsed = datetime.date.fromisoformat(value.strip())
+        except ValueError:
+            parsed = None
+    if parsed is None:
+        diagnostics.append(RiskDiagnostic(
+            code="invalid_as_of",
+            message="as_of must be a date or ISO YYYY-MM-DD date; "
+                    "expiry cannot be evaluated without a valid reference date",
+            action="supply a valid --as-of date, then re-run"))
+    return parsed
+
+
+def _parse_image_confirmations(raw_confirmations, diagnostics: list):
+    parsed = []
+    if raw_confirmations is None:
+        return parsed
+    if not isinstance(raw_confirmations, (list, tuple)):
+        diagnostics.append(RiskDiagnostic(
+            code="invalid_image_confirmation",
+            message="image_confirmations must be a list of bound field confirmations",
+            action="fix the confirmation list shape, then re-run"))
+        return parsed
+    for index, item in enumerate(raw_confirmations):
+        if isinstance(item, ImageFieldConfirmation):
+            parsed.append(item)
+            continue
+        if isinstance(item, dict):
+            try:
+                parsed.append(parse_image_field_confirmation(
+                    item, f"image_confirmations[{index}]"))
+                continue
+            except Exception as exc:
+                diagnostics.append(RiskDiagnostic(
+                    code="invalid_image_confirmation",
+                    message=f"image_confirmations[{index}]: {exc}; confirmation dropped",
+                    action="fix the bound confirmation fields, then re-run"))
+                continue
+        diagnostics.append(RiskDiagnostic(
+            code="invalid_image_confirmation",
+            message=f"image_confirmations[{index}] must be an object; dropped",
+            action="fix the confirmation shape, then re-run"))
+    return parsed
 
 
 def _env_map(env) -> dict:
@@ -265,7 +384,8 @@ def _adapter_report_config(adapter) -> dict:
 
 def run_check(rfp, bid, addenda=None, env=None, attachments=None,
               confirmations=None, report_dir=None, *,
-              extraction_adapter=None) -> tuple[dict, int]:
+              extraction_adapter=None, as_of=None,
+              image_confirmations=None) -> tuple[dict, int]:
     """Run one check.
 
     ``addenda``/``attachments`` are rfp-side PDFs in supplied order;
@@ -331,6 +451,10 @@ def run_check(rfp, bid, addenda=None, env=None, attachments=None,
         "model": {"mode": "none", "model": None, "base_url": None},
         "confirmations": stored_confirmations,
         "findings": [],
+        "image_candidates": [],
+        "supersession": {},
+        "backstop": {},
+        "risk_diagnostics": [],
         "rejected_evidence": [],
         "errors": errors,
         "coverage": coverage,
@@ -412,25 +536,52 @@ def run_check(rfp, bid, addenda=None, env=None, attachments=None,
 
     rule_instances: list[tuple] = []  # (Rule, source PdfDoc)
     fact_instances: list[tuple] = []  # (Fact, source PdfDoc)
+    chunks_by_label: dict[str, list[dict]] = {d.label: [] for d in docs}
+    raw_candidates_by_label: dict[str, object] = {d.label: [] for d in docs}
+    risk_diagnostics: list = []
+    parsed_as_of = _parse_as_of(as_of, risk_diagnostics)
+    parsed_confirmations = _parse_image_confirmations(
+        image_confirmations, risk_diagnostics)
     if adapter is not None:
         for doc in docs:  # main RFP first, then addenda/attachments, then bid
+            doc_chunks: list[dict] = []
+            doc_raw_candidates: object = []
+            doc_rules: list = []
+            doc_facts: list = []
+            extraction_status = "extracted"
+            extraction_reason = None
             try:
                 raw = adapter.extract_document(doc)
-                doc_rules, doc_facts = parse_extraction(raw)
+                doc_chunks = _chunk_records_from_raw(raw, adapter)
+                try:
+                    doc_rules, doc_facts = parse_extraction(raw)
+                except ValueError as exc:
+                    extraction_status = "failed"
+                    extraction_reason = f"model_output_invalid: {exc}"
+                    failures.append({"label": doc.label, "reason": extraction_reason})
+                else:
+                    if isinstance(raw, dict) and "image_candidates" in raw:
+                        doc_raw_candidates = raw.get("image_candidates")
             except ModelError as exc:
-                reason = f"model_extraction_failed: {exc}"
-                failures.append({"label": doc.label, "reason": reason})
-                extraction_results.append(
-                    {"label": doc.label, "role": doc.role, "file": doc.file_name,
-                     "status": "failed", "reason": reason})
-                continue
+                extraction_status = "failed"
+                extraction_reason = f"model_extraction_failed: {exc}"
+                failures.append({"label": doc.label, "reason": extraction_reason})
+                doc_chunks = _chunk_records_from_error(exc, adapter)
+                partial = getattr(exc, "partial", None)
+                if isinstance(partial, dict) and partial:
+                    try:
+                        doc_rules, doc_facts = parse_extraction(partial)
+                        if "image_candidates" in partial:
+                            doc_raw_candidates = partial.get("image_candidates")
+                    except Exception:
+                        doc_rules, doc_facts = [], []
+                        doc_raw_candidates = []
             except ValueError as exc:
-                reason = f"model_output_invalid: {exc}"
-                failures.append({"label": doc.label, "reason": reason})
-                extraction_results.append(
-                    {"label": doc.label, "role": doc.role, "file": doc.file_name,
-                     "status": "failed", "reason": reason})
-                continue
+                extraction_status = "failed"
+                extraction_reason = f"model_output_invalid: {exc}"
+                failures.append({"label": doc.label, "reason": extraction_reason})
+                doc_chunks = _normalize_chunk_records(
+                    getattr(adapter, "chunk_records", ()))
             except Exception as exc:
                 # A caller-supplied harness adapter may raise its own
                 # exception types; any extraction failure fails closed
@@ -438,15 +589,17 @@ def run_check(rfp, bid, addenda=None, env=None, attachments=None,
                 # adapters keep their existing error surface.
                 if extraction_adapter is None:
                     raise
-                reason = f"model_extraction_failed: {exc}"
-                failures.append({"label": doc.label, "reason": reason})
-                extraction_results.append(
-                    {"label": doc.label, "role": doc.role, "file": doc.file_name,
-                     "status": "failed", "reason": reason})
-                continue
+                extraction_status = "failed"
+                extraction_reason = f"model_extraction_failed: {exc}"
+                failures.append({"label": doc.label, "reason": extraction_reason})
+                doc_chunks = _normalize_chunk_records(
+                    getattr(adapter, "chunk_records", ()))
+            chunks_by_label[doc.label] = doc_chunks
+            raw_candidates_by_label[doc.label] = doc_raw_candidates
             extraction_results.append(
                 {"label": doc.label, "role": doc.role, "file": doc.file_name,
-                 "status": "extracted", "reason": None})
+                 "status": extraction_status, "reason": extraction_reason,
+                 "chunks": doc_chunks})
             if doc.role == "rfp":
                 if doc_facts:
                     failures.append({
@@ -464,18 +617,124 @@ def run_check(rfp, bid, addenda=None, env=None, attachments=None,
                     })
                 fact_instances.extend((fact, doc) for fact in doc_facts)
 
-    rules, conflict_rule_ids = _split_conflicts(rule_instances)
+    # --- PR3 risk integration: backstop, supersession, image candidates ---
+    model_rule_instances = list(rule_instances)
+    rfp_docs = [d for d in docs if d.role == "rfp"]
+    merge = incorporate_backstop(model_rule_instances, rfp_docs)
+    risk_diagnostics.extend(merge.diagnostics)
+    _pre_rules, _pre_semantic_conflicts = semantic_split_conflicts(merge.instances)
+    pre_supersession_rules = list(_pre_rules)
+
+    resolution = SupersessionResolution()
+    claims: tuple = ()
+    main_doc = docs_by_label.get("rfp")
+    addendum_docs_list = [d for d in docs if d.label.startswith("addendum")]
+    if main_doc is not None and addendum_docs_list:
+        bid_doc_for_lot = next((d for d in docs if d.role == "bid"), None)
+        bid_lot = (extract_scope_tokens(bid_doc_for_lot).lot
+                   if bid_doc_for_lot is not None else None)
+        supplied_addenda = ((scope.get("diagnostics") or {}).get("supplied") or {}
+                            ).get("addenda") or []
+        supplied_sha_by_label = {
+            entry.get("label"): entry.get("sha256")
+            for entry in supplied_addenda if isinstance(entry, dict)}
+        collected: list = []
+        scope_by_label: dict = {}
+        for add_doc in addendum_docs_list:
+            assessment = assess_scope_compatibility(main_doc, add_doc)
+            if "duplicate_supplied_version" in (scope.get("reasons") or []):
+                assessment = dataclasses.replace(assessment, status="unknown")
+            else:
+                supplied_sha = supplied_sha_by_label.get(add_doc.label)
+                if supplied_sha is not None and supplied_sha != doc_sha256(add_doc):
+                    assessment = dataclasses.replace(assessment, status="unknown")
+                else:
+                    add_lot = extract_scope_tokens(add_doc).lot
+                    if add_lot and bid_lot and add_lot != bid_lot:
+                        assessment = dataclasses.replace(
+                            assessment, status="incompatible")
+            scope_by_label[add_doc.label] = assessment
+            collected.extend(detect_explicit_replacements(
+                add_doc, main_doc, main_rules=pre_supersession_rules,
+                scope_assessment=assessment))
+        claims = tuple(collected)
+    if claims:
+        resolution = resolve_supersession(
+            merge.instances, claims, main_doc, docs_by_label,
+            scope_by_label=scope_by_label)
+        risk_diagnostics.extend(resolution.diagnostics)
+        final_rule_instances = list(resolution.instances)
+    else:
+        final_rule_instances = list(merge.instances)
+    _semantic_rules, semantic_conflicts = semantic_split_conflicts(final_rule_instances)
+    rules = list(_semantic_rules)
+    conflict_rule_ids = frozenset(
+        set(merge.conflict_rule_ids) | set(resolution.conflict_rule_ids)
+        | set(semantic_conflicts))
+
+    # Image candidates: parse at the boundary, assess against grounded
+    # supporting text, and only then consider promotion into facts.
+    candidate_assessments = []
+    parse_diagnostics: list = []
+    # Supporting text must state the candidate's field values on the bid
+    # side; tender rule evidence only states what is required, so it can
+    # never support an image field.
+    supporting_instances = [
+        (evidence, src_doc)
+        for item, src_doc in fact_instances
+        for evidence in (item.evidence or ())
+    ]
+    for doc in docs:
+        raw_list = raw_candidates_by_label.get(doc.label, [])
+        candidates, diags = parse_image_candidates(raw_list, doc)
+        parse_diagnostics.extend(diags)
+        for candidate in candidates:
+            assessment = assess_image_candidate(
+                candidate, doc, supporting_instances=supporting_instances,
+                confirmations=parsed_confirmations, as_of=parsed_as_of)
+            candidate_assessments.append((assessment, candidate, doc))
+    risk_diagnostics.extend(parse_diagnostics)
+    for assessment, _candidate, _doc in candidate_assessments:
+        risk_diagnostics.extend(assessment.diagnostics)
+    for assessment, candidate, doc in candidate_assessments:
+        if doc.role != "bid":
+            continue
+        promoted = promoted_material_fact(assessment, candidate)
+        if promoted is None:
+            continue
+        existing_index = None
+        for idx, (fact, _src) in enumerate(fact_instances):
+            if (fact.kind == "material_presence"
+                    and fact.material_key == promoted.material_key):
+                existing_index = idx
+                break
+        if existing_index is not None:
+            if fact_instances[existing_index][0].present is not None:
+                continue
+            fact_instances.insert(existing_index, (promoted, doc))
+        else:
+            fact_instances.append((promoted, doc))
+
     facts, conflict_fact_ids = _split_conflicts(fact_instances)
     rejected: list[dict] = []
-    grounded_rules = ground_all(rule_instances, rejected, "rule") \
-        if rule_instances else {}
+    grounded_rules = ground_all(final_rule_instances, rejected, "rule") \
+        if final_rule_instances else {}
     grounded_facts = ground_all(fact_instances, rejected, "fact") \
         if fact_instances else {}
     findings = checks.evaluate(rules, facts, grounded_rules, grounded_facts,
                                conflict_rule_ids, conflict_fact_ids)
+    supersession_records_by_id = {
+        record.target_rule_id: record.to_dict()
+        for record in resolution.records}
     finding_dicts = []
     for finding in findings:
         data = finding.to_dict()
+        if finding.rule_id in supersession_records_by_id:
+            details = data.get("details")
+            if not isinstance(details, dict):
+                details = {}
+                data["details"] = details
+            details["supersession"] = supersession_records_by_id[finding.rule_id]
         data["next_action"] = _next_action(data)
         finding_dicts.append(data)
 
@@ -484,10 +743,23 @@ def run_check(rfp, bid, addenda=None, env=None, attachments=None,
     for finding in findings:
         findings_counts[finding.status] = findings_counts.get(finding.status, 0) + 1
 
+    all_chunk_records = [record for doc_records in chunks_by_label.values()
+                         for record in doc_records]
+    chunk_failed = any(record.get("status") == "failed" for record in all_chunk_records)
+    scan_render_failed = any(record.get("scan_render_failures")
+                             for record in all_chunk_records)
+    image_candidate_unsupported = bool(parse_diagnostics)
+
     reasons: list[str] = []
     if failures:
         reasons.append("model_failure")
-    if not rules:
+    if chunk_failed:
+        reasons.append("model_chunk_failed")
+    if scan_render_failed:
+        reasons.append("scan_render_failed")
+    if image_candidate_unsupported:
+        reasons.append("image_candidate_unsupported")
+    if not model_rule_instances:
         reasons.append("insufficient_coverage_no_rules")
     if rejected:
         reasons.append("evidence_rejected")
@@ -522,8 +794,9 @@ def run_check(rfp, bid, addenda=None, env=None, attachments=None,
     elif (scope_incomplete
           or any(f.status in ("unknown", "out_of_scope") for f in findings)
           or any(f.status == "fail" for f in findings)
-          or failures or rejected or not rules
+          or failures or rejected or not model_rule_instances
           or conflict_rule_ids or conflict_fact_ids
+          or chunk_failed or scan_render_failed or image_candidate_unsupported
           or "scan_pages_present" in reasons):
         status = "incomplete"
     else:
@@ -540,10 +813,26 @@ def run_check(rfp, bid, addenda=None, env=None, attachments=None,
         reasons=final_reasons,
         extraction=extraction_results,
         complete=status == "pass",
+        chunks_by_label=chunks_by_label,
     )
+
+    deduped_diagnostics: list[dict] = []
+    seen_diagnostics: set = set()
+    for diagnostic in risk_diagnostics:
+        data = diagnostic.to_dict() if hasattr(diagnostic, "to_dict") else dict(diagnostic)
+        key = (data.get("code"), data.get("message"), data.get("action"))
+        if key in seen_diagnostics:
+            continue
+        seen_diagnostics.add(key)
+        deduped_diagnostics.append(data)
 
     report.update({
         "findings": finding_dicts,
+        "image_candidates": [item.to_dict()
+                             for item, _cand, _doc in candidate_assessments],
+        "supersession": resolution.to_dict(),
+        "backstop": merge.to_dict(),
+        "risk_diagnostics": deduped_diagnostics,
         "rejected_evidence": rejected,
         "errors": [{"path": s["path"], "reason": "source_changed_during_run"}
                    for s in changed_sources],
