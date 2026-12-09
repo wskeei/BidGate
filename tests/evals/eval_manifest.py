@@ -161,6 +161,14 @@ def _validate_finding(errors: list[str], ctx: str, finding) -> None:
             errors.append(f"{ictx}: page must be a positive integer (physical page)")
         if not isinstance(item.get("quote"), str) or not item.get("quote", "").strip():
             errors.append(f"{ictx}: quote must be a non-empty string")
+        disposition = item.get("expected_disposition", "accepted")
+        if disposition not in ("accepted", "rejected"):
+            errors.append(
+                f"{ictx}: expected_disposition must be 'accepted' or 'rejected'")
+        for key in ("expected_rejected_reason", "expected_rejected_owner_id"):
+            value = item.get(key)
+            if value is not None and (not isinstance(value, str) or not value.strip()):
+                errors.append(f"{ictx}: {key} must be a non-empty string")
 
 
 def validate_manifest(data) -> list[str]:
@@ -345,6 +353,67 @@ def freeze_corpus(manifest: dict, corpus_root: pathlib.Path) -> dict:
         "corpus_hash": canonical_sha256(payload),
         "cases": cases,
         "unfrozen_documents": unfrozen,
+    }
+
+
+def _physical_page_count(path: pathlib.Path) -> int:
+    import pypdfium2 as pdfium
+
+    doc = pdfium.PdfDocument(str(path))
+    try:
+        return len(doc)
+    finally:
+        doc.close()
+
+
+def freeze_only(manifest: dict, corpus_root: pathlib.Path) -> dict:
+    """Validate structure and fingerprint a manifest. No provider call.
+
+    Structure comes from ``validate_manifest``. Files are checked
+    physically: existence, declared ``sha256`` against the file on
+    disk, and declared ``pages`` against the physical PDF page count.
+    Returns the ``freeze_corpus`` fingerprint plus the number of
+    documents whose physical page count was verified. Raises
+    ``ManifestError`` listing every physical mismatch found.
+    """
+    errors = validate_manifest(manifest)
+    if errors:
+        raise ManifestError("invalid manifest:\n" + "\n".join(f"- {e}" for e in errors))
+    frozen = freeze_corpus(manifest, corpus_root)
+    root = corpus_root.resolve()
+    page_errors: list[str] = []
+    verified = 0
+    for case in manifest["cases"]:
+        docs = [case["documents"]["rfp"], case["documents"]["bid"]]
+        docs += list(case["documents"].get("addenda", []))
+        for doc in docs:
+            path = resolve_under(root, doc["path"])
+            if path.suffix.lower() != ".pdf":
+                page_errors.append(
+                    f"case {case.get('case_id')!r}: cannot verify physical "
+                    f"pages for non-PDF document {doc['path']}")
+                continue
+            try:
+                actual = _physical_page_count(path)
+            except Exception as exc:
+                page_errors.append(
+                    f"case {case.get('case_id')!r}: cannot read PDF "
+                    f"{doc['path']}: {exc}")
+                continue
+            verified += 1
+            if actual != doc["pages"]:
+                page_errors.append(
+                    f"case {case.get('case_id')!r}: declared pages "
+                    f"{doc['pages']} != physical pages {actual} "
+                    f"for {doc['path']}")
+    if page_errors:
+        raise ManifestError(
+            "manifest freeze-only check failed:\n"
+            + "\n".join(f"- {e}" for e in page_errors))
+    return {
+        **frozen,
+        "documents_verified": verified,
+        "physical_pages_verified": verified,
     }
 
 

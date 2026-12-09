@@ -492,7 +492,10 @@
             {
               "side": "bid",
               "page": 2,
-              "quote": "投标总价：95000元/年"
+              "quote": "投标总价：95000元/年",
+              "expected_disposition": "rejected",
+              "expected_rejected_reason": "evidence_not_found_on_cited_page",
+              "expected_rejected_owner_id": "bid_price"
             }
           ]
         },
@@ -846,7 +849,10 @@
             {
               "side": "bid",
               "page": 3,
-              "quote": "授权书"
+              "quote": "授权书",
+              "expected_disposition": "rejected",
+              "expected_rejected_reason": "evidence_not_found_on_cited_page",
+              "expected_rejected_owner_id": "auth_fact"
             }
           ]
         },

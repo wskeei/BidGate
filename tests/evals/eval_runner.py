@@ -14,16 +14,38 @@ configured model. Before any subprocess starts, live mode checks that
 environment. Missing values stop the run with exit code 2. The key is
 never read into a result file and never passed as a CLI argument.
 
+Harness mode (``--mode harness --reports-dir DIR``) is the primary
+workflow and needs no API key. An external harness session (Codex or
+OpenCode) saves one BidGate report JSON per case per repeat at
+``DIR/<case_id>/run-<run_index>.json`` (``run_index`` is 0-based).
+Each saved file carries labels at the top level: ``mode`` equal to
+``harness``, ``case_id``, ``run_index`` and ``source_sha256`` with
+the sha256 of the exact rfp, bid and addenda files. The runner
+rejects a file whose labels are missing, whose mode is not
+``harness``, or whose source hashes do not match the files frozen
+from the manifest (a stale report). Accepted reports go through the
+same scorer as fake and live reports. This runner makes no provider
+call in harness mode.
+
+``--freeze-only`` validates the manifest structure and fingerprints
+the corpus files (existence, declared hashes, physical page counts)
+and exits without any provider call or CLI run.
+
 Runnable forms, from the repository root:
 
 ```bash
 python3 -m tests.evals.eval_runner --manifest tests/evals/manifest.public.json
 python3 tests/evals/eval_runner.py --manifest tests/evals/manifest.public.json --repeat 2 --out /tmp/results.json
+python3 -m tests.evals.eval_runner --manifest tests/evals/manifest.public.json --freeze-only
+python3 -m tests.evals.eval_runner --manifest tests/evals/manifest.public.json --mode harness --reports-dir /tmp/bidgate-reports --repeat 2
 ```
 
-Exit codes: 0 every selected case scored exactly as expected,
-1 score mismatches (including a deliberate-omission case the current
-engine clears), 2 harness or run errors.
+Exit codes: 0 every selected enforceable case scored exactly as
+expected, 1 score mismatches in enforceable cases, 2 harness or run
+errors (including a stale or mismatched harness report). Cases with
+``case_kind`` ``deliberate-omission`` are a diagnostic canary: they
+are scored and reported under ``diagnostic_totals`` and never set
+the exit code on their own.
 """
 from __future__ import annotations
 
@@ -54,7 +76,15 @@ METRIC_SCOPES = {
     "fake": ("offline fake responses; results measure harness, scorer and "
              "deterministic engine behaviour, not a real model"),
     "live": "single configured live model; model name comes from each report",
+    "harness": ("reports saved by an external harness session and scored "
+                "locally; this runner made no provider call"),
 }
+MODE_KINDS = {"fake": "fake-offline", "live": "live-single-model",
+              "harness": "harness"}
+
+
+def mode_kind(mode: str) -> str:
+    return MODE_KINDS[mode]
 
 
 class UsageError(RuntimeError):
@@ -175,9 +205,124 @@ def run_one(case: dict, corpus_root: pathlib.Path, repo_root: pathlib.Path,
     return {
         "case_id": case["case_id"],
         "run_index": run_index,
-        "mode_kind": "fake-offline" if mode == "fake" else "live-single-model",
+        "mode_kind": mode_kind(mode),
+        "report_file": None,
         "returncode": returncode,
         "elapsed_s": elapsed,
+        "run_error": score.get("run_error_detail"),
+        "report_model": model_info,
+        "report_status": score["actual_status"],
+        "report": report,
+        "score": score,
+    }
+
+
+def harness_report_path(reports_dir: pathlib.Path, case_id: str,
+                        run_index: int) -> pathlib.Path:
+    return reports_dir / case_id / f"run-{run_index}.json"
+
+
+def expected_source_sha256(frozen: dict, case_id: str) -> dict:
+    """Actual per-file hashes from the frozen corpus for one case."""
+    for entry in frozen.get("cases", []):
+        if entry.get("case_id") != case_id:
+            continue
+        files = entry.get("files", {})
+        addendum_keys = sorted(
+            (k for k in files if k.startswith("addendum")),
+            key=lambda k: int(k.removeprefix("addendum") or 0))
+        return {
+            "rfp": files.get("rfp", {}).get("sha256"),
+            "bid": files.get("bid", {}).get("sha256"),
+            "addenda": [files[k].get("sha256") for k in addendum_keys],
+        }
+    raise UsageError(f"frozen corpus has no entry for case {case_id!r}")
+
+
+def load_harness_report(path: pathlib.Path, case: dict, run_index: int,
+                        expected_sha: dict) -> tuple[dict | None, str | None]:
+    """Load one saved harness report and validate its labels.
+
+    Returns ``(report, None)`` on success or ``(None, error)`` when the
+    file is missing, unparsable, mislabelled, or stale. A stale report
+    (label hashes differ from the frozen corpus files) is rejected
+    whole, never scored.
+    """
+    if not path.is_file():
+        return None, (
+            f"missing harness report {path}; harness mode needs one saved "
+            f"report per case per repeat at <reports-dir>/<case_id>/"
+            f"run-<run_index>.json")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        return None, f"harness report {path} is not valid JSON: {exc}"
+    if not isinstance(data, dict):
+        return None, f"harness report {path}: top level must be an object"
+    if data.get("mode") != "harness":
+        return None, (
+            f"harness report {path}: mode label must be 'harness', "
+            f"got {data.get('mode')!r}")
+    if data.get("case_id") != case.get("case_id"):
+        return None, (
+            f"harness report {path}: case_id label "
+            f"{data.get('case_id')!r} != expected {case.get('case_id')!r}")
+    label_run = data.get("run_index")
+    if label_run != run_index or isinstance(label_run, bool):
+        return None, (
+            f"harness report {path}: run_index label {label_run!r} "
+            f"!= expected {run_index!r}")
+    labels = data.get("source_sha256")
+    if not isinstance(labels, dict):
+        return None, (
+            f"harness report {path}: source_sha256 label must be an object "
+            "with rfp, bid and addenda hashes")
+    for side in ("rfp", "bid"):
+        if labels.get(side) != expected_sha.get(side):
+            return None, (
+                f"harness report {path}: source_sha256.{side} label "
+                f"{labels.get(side)!r} != corpus file hash "
+                f"{expected_sha.get(side)!r} (stale or mismatched report)")
+    label_addenda = labels.get("addenda", [])
+    expected_addenda = expected_sha.get("addenda", [])
+    if not isinstance(label_addenda, list) \
+            or list(label_addenda) != list(expected_addenda):
+        return None, (
+            f"harness report {path}: source_sha256.addenda label "
+            f"{label_addenda!r} != corpus file hashes "
+            f"{expected_addenda!r} (stale or mismatched report)")
+    report = data
+    if isinstance(data.get("report"), dict) and "findings" not in data:
+        report = data["report"]
+    return report, None
+
+
+def run_one_harness(case: dict, reports_dir: pathlib.Path, run_index: int,
+                    expected_sha: dict) -> dict:
+    """Score one saved harness report. No subprocess, no provider call."""
+    path = harness_report_path(reports_dir, case["case_id"], run_index)
+    started = time.monotonic()
+    report, error = load_harness_report(path, case, run_index, expected_sha)
+    if error is None and (not isinstance(report, dict)
+                          or not isinstance(report.get("findings"), list)
+                          or "status" not in report):
+        error = (f"harness report {path} has no usable status/findings; "
+                 "the saved BidGate report JSON was rejected")
+        report = None
+    score = eval_scoring.score_case(case, report)
+    if error:
+        score["run_error_detail"] = error
+    model = report.get("model") if isinstance(report, dict) else None
+    model_info = {}
+    if isinstance(model, dict):
+        model_info = {"mode": model.get("mode"), "model": model.get("model")}
+    return {
+        "case_id": case["case_id"],
+        "run_index": run_index,
+        "mode_kind": mode_kind("harness"),
+        "report_file": str(path),
+        "returncode": None,
+        "elapsed_s": round(time.monotonic() - started, 3),
         "run_error": score.get("run_error_detail"),
         "report_model": model_info,
         "report_status": score["actual_status"],
@@ -203,8 +348,19 @@ def build_parser() -> argparse.ArgumentParser:
                              "required for external-private manifests")
     parser.add_argument("--repo-root", default=None,
                         help="checkout root with src/bidgate; default: found from cwd")
-    parser.add_argument("--mode", choices=["fake", "live"], default="fake",
-                        help="fake (offline, default) or live (explicit, one model)")
+    parser.add_argument("--mode", choices=["fake", "live", "harness"],
+                        default="fake",
+                        help="fake (offline, default), live (explicit, one "
+                             "model) or harness (score saved reports, no "
+                             "provider call)")
+    parser.add_argument("--reports-dir", default=None,
+                        help="directory holding saved harness reports at "
+                             "<case_id>/run-<run_index>.json; required with "
+                             "--mode harness")
+    parser.add_argument("--freeze-only", action="store_true",
+                        help="validate the manifest and fingerprint the "
+                             "corpus files physically, then exit; no "
+                             "provider call and no CLI run")
     parser.add_argument("--repeat", type=int, default=1,
                         help="runs per case; every run is kept (default 1)")
     parser.add_argument("--split", choices=["dev", "holdout", "all"], default="all")
@@ -234,20 +390,63 @@ def main(argv: list[str] | None = None) -> int:
             raise UsageError(
                 "external-private manifest needs --corpus-root (the local "
                 "directory outside the checkout that holds the labelled files)")
+        if args.freeze_only:
+            frozen = eval_manifest.freeze_only(manifest, corpus_root)
+            freeze_result = {
+                "schema": 1,
+                "mode": "freeze-only",
+                "manifest_id": manifest["manifest_id"],
+                "corpus": manifest["corpus"],
+                "manifest_sha256": frozen["manifest_sha256"],
+                "corpus_hash": frozen["corpus_hash"],
+                "unfrozen_documents": frozen["unfrozen_documents"],
+                "split_summary": eval_manifest.split_summary(manifest),
+                "cases": frozen["cases"],
+                "case_count": len(frozen["cases"]),
+                "documents_verified": frozen["documents_verified"],
+                "physical_pages_verified": frozen["physical_pages_verified"],
+            }
+            if args.out:
+                out_path = pathlib.Path(args.out)
+                out_path.parent.mkdir(parents=True, exist_ok=True)
+                out_path.write_text(
+                    json.dumps(freeze_result, ensure_ascii=False, indent=2),
+                    encoding="utf-8")
+                print(f"wrote {out_path} (cases={freeze_result['case_count']})")
+            print(json.dumps({
+                "mode_kind": "freeze-only",
+                "manifest_sha256": frozen["manifest_sha256"],
+                "corpus_hash": frozen["corpus_hash"],
+                "unfrozen_documents": frozen["unfrozen_documents"],
+                "documents_verified": frozen["documents_verified"],
+                "cases": freeze_result["case_count"],
+            }, ensure_ascii=False))
+            return 0
         frozen = eval_manifest.freeze_corpus(manifest, corpus_root)
         cases = eval_manifest.select_cases(manifest, args.split, args.case_id or None)
         if not cases:
             raise UsageError("no cases selected; check --split and --case-id")
         if args.repeat < 1:
             raise UsageError("--repeat must be at least 1")
+        reports_dir = None
+        if args.mode == "harness":
+            if not args.reports_dir:
+                raise UsageError(
+                    "--mode harness needs --reports-dir DIR holding one saved "
+                    "report per case per repeat at "
+                    "<case_id>/run-<run_index>.json")
+            reports_dir = pathlib.Path(args.reports_dir).resolve()
+        elif args.reports_dir:
+            raise UsageError("--reports-dir only applies to --mode harness")
         if args.mode == "live":
             check_live_env(os.environ)
-        else:
+        elif args.mode == "fake":
             for case in cases:
                 if not case.get("fake_model") and not case.get("fake_mutation"):
                     raise UsageError(
                         f"case {case['case_id']!r} has no fake input; "
-                        "fake mode cannot run it (live mode does not need one)")
+                        "fake mode cannot run it (live mode does not need one, "
+                        "harness mode reads saved reports instead)")
     except (eval_manifest.ManifestError, UsageError, OSError) as exc:
         print(f"eval_runner: {exc}", file=sys.stderr)
         return 2
@@ -259,8 +458,13 @@ def main(argv: list[str] | None = None) -> int:
         for case in cases:
             for run_index in range(args.repeat):
                 try:
-                    record = run_one(case, corpus_root, repo_root, args.mode,
-                                     run_index, workdir, timeout=args.timeout)
+                    if args.mode == "harness":
+                        record = run_one_harness(
+                            case, reports_dir, run_index,
+                            expected_source_sha256(frozen, case["case_id"]))
+                    else:
+                        record = run_one(case, corpus_root, repo_root, args.mode,
+                                         run_index, workdir, timeout=args.timeout)
                 except (UsageError, eval_manifest.ManifestError, OSError) as exc:
                     print(f"eval_runner: {exc}", file=sys.stderr)
                     return 2
@@ -268,6 +472,16 @@ def main(argv: list[str] | None = None) -> int:
                 print(_summary_line(record))
 
     totals = eval_scoring.aggregate([r["score"] for r in records])
+    enforceable = [
+        r for r in records
+        if case_by_id[r["case_id"]].get("case_kind", "standard")
+        != "deliberate-omission"]
+    diagnostic = [
+        r for r in records
+        if case_by_id[r["case_id"]].get("case_kind", "standard")
+        == "deliberate-omission"]
+    enforceable_totals = eval_scoring.aggregate([r["score"] for r in enforceable])
+    diagnostic_totals = eval_scoring.aggregate([r["score"] for r in diagnostic])
     triplet_results = []
     for run_index in range(args.repeat):
         group = [{"case": case_by_id[cid], "score": record["score"]}
@@ -288,7 +502,7 @@ def main(argv: list[str] | None = None) -> int:
     results = {
         "schema": 1,
         "mode": args.mode,
-        "mode_kind": "fake-offline" if args.mode == "fake" else "live-single-model",
+        "mode_kind": mode_kind(args.mode),
         "metric_scope": METRIC_SCOPES[args.mode],
         "manifest_id": manifest["manifest_id"],
         "corpus": manifest["corpus"],
@@ -299,9 +513,13 @@ def main(argv: list[str] | None = None) -> int:
         "split_summary": eval_manifest.split_summary(manifest),
         "repeat": args.repeat,
         "totals": totals,
+        "enforceable_totals": enforceable_totals,
+        "diagnostic_totals": diagnostic_totals,
         "triplets": triplet_results,
         "runs": records,
     }
+    if args.mode == "harness":
+        results["reports_dir"] = str(reports_dir)
     if args.out:
         out_path = pathlib.Path(args.out)
         out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -313,16 +531,23 @@ def main(argv: list[str] | None = None) -> int:
         "metric_scope": results["metric_scope"],
         "corpus_hash": results["corpus_hash"],
         "totals": totals,
+        "enforceable_totals": enforceable_totals,
+        "diagnostic_totals": diagnostic_totals,
         "triplets_ok": all(t["ok"] for t in triplet_results),
         "triplets": len(triplet_results),
     }, ensure_ascii=False))
-    if totals["run_errors"]:
+    # The deliberate-omission canary is diagnostic only. It never sets
+    # the exit code on its own; enforceable cases decide the gate.
+    if enforceable_totals["run_errors"]:
         return 2
     mismatched = (
-        totals["false_clearance"] or totals["false_block"]
-        or totals["rules_missed"] or totals["unknown"]
-        or totals["bad_citations"] or totals["fatal_exact_mismatches"]
-        or totals["overall_mismatches"]
+        enforceable_totals["false_clearance"] or enforceable_totals["false_block"]
+        or enforceable_totals["overall_false_clearance"]
+        or enforceable_totals["overall_false_block"]
+        or enforceable_totals["rules_missed"] or enforceable_totals["unknown"]
+        or enforceable_totals["bad_citations"]
+        or enforceable_totals["fatal_exact_mismatches"]
+        or enforceable_totals["overall_mismatches"]
         or any(not t["ok"] for t in triplet_results)
     )
     return 1 if mismatched else 0

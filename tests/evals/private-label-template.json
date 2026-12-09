@@ -7,7 +7,8 @@
     "Replace every REPLACE-* value. Paths stay relative to the corpus root passed with --corpus-root.",
     "sha256 may stay null until freeze; the runner then reports unfrozen_documents. Fill hashes to freeze.",
     "One project_id gets exactly one split value. Keep all versions of a project in the same split.",
-    "Quotes are physical-page text from the labelled PDF. Keep this file outside the checkout when filled."
+    "Quotes are physical-page text from the labelled PDF. Keep this file outside the checkout when filled.",
+    "expected_disposition defaults to accepted. Set rejected only for negative controls whose bid or rule evidence must be rejected; then also name expected_rejected_reason and, when known, expected_rejected_owner_id."
   ],
   "cases": [
     {
@@ -34,8 +35,8 @@
           "expected_reasons": [],
           "expected_pages": {"rfp": 1, "bid": 1},
           "expected_evidence": [
-            {"side": "rfp", "page": 1, "quote": "REPLACE-RFP-QUOTE-FROM-PHYSICAL-PAGE"},
-            {"side": "bid", "page": 1, "quote": "REPLACE-BID-QUOTE-FROM-PHYSICAL-PAGE"}
+            {"side": "rfp", "page": 1, "quote": "REPLACE-RFP-QUOTE-FROM-PHYSICAL-PAGE", "expected_disposition": "accepted"},
+            {"side": "bid", "page": 1, "quote": "REPLACE-BID-QUOTE-FROM-PHYSICAL-PAGE", "expected_disposition": "accepted"}
           ]
         }
       ]

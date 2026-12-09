@@ -12,18 +12,43 @@ Counter definitions, per expected finding unless stated otherwise:
 - ``false_clearance``: an expected ``fail`` finding comes back
   ``pass``, or the expected finding is missing while the whole report
   is ``pass`` (clearance by omission).
-- ``false_block``: an expected ``pass`` or ``not_applicable`` finding
-  comes back ``fail``.
-- ``unknown``: an expected non-``unknown`` finding comes back
-  ``unknown`` or ``out_of_scope``, or an expected ``fail`` finding is
-  missing while the report is ``incomplete``. Unknown is a missed
-  detection, not a clearance and not a detection.
-- ``bad_citations``: a matched finding cites the wrong physical page,
-  or no grounded snippet supports the expected quote on the expected
-  page, or the expected quote only appears in rejected evidence.
+- ``false_block``: an expected ``pass``, ``not_applicable`` or
+  ``out_of_scope`` finding comes back ``fail``.
+- ``overall_false_clearance``: once per run. The case expects overall
+  ``fail`` but the report status is ``pass``. This is distinct from
+  the per-rule ``false_clearance`` count above.
+- ``overall_false_block``: once per run. The case expects overall
+  ``pass`` but the report status is ``fail``. This is distinct from
+  the per-rule ``false_block`` count above.
+- ``unknown``: an expected definite finding (``pass``, ``fail`` or
+  ``not_applicable``) comes back ``unknown`` or ``out_of_scope``, or
+  an expected ``fail`` finding comes back ``not_applicable`` (an
+  incorrect exemption is a missed detection, not a clearance), or an
+  expected ``fail`` finding is missing while the report is not
+  ``pass``. Unknown is a missed detection, not a clearance and not a
+  detection. An expected ``out_of_scope`` finding that comes back
+  ``out_of_scope`` matches and is not unknown.
+- ``bad_citations``: a matched finding has no single evidence item
+  that, on the correct side and source, on the expected physical
+  page, carries the full normalized expected quote inside a nonempty
+  snippet, or the expected quote only appears in rejected evidence.
+  A quote on the wrong page plus unrelated text on the right page
+  does not count. An abbreviated snippet that is only part of the
+  expected quote does not count. An expected evidence item marked
+  ``expected_disposition: rejected`` is a negative control instead:
+  it is satisfied by a rejected-evidence entry from the same source
+  on the expected page (matching the named reason and owner when the
+  manifest names them), or by a recorded scan diagnostic for that
+  page and side. The rule-side anchor on such a finding stays strict.
+  Only items explicitly marked rejected get this treatment, so real
+  unexpected citation errors still count.
 - ``fatal_exact_mismatches``: an expected finding marked ``fatal``
-  does not match the report exactly on status, reasons, pages and
-  quote support. A missed fatal finding also counts here.
+  does not match the report exactly on status, reasons, pages,
+  quote support and, when the manifest names an explicit
+  ``rule_id``, that exact rule id. An alternate finding matched for
+  diagnosis (by ``semantic_key``, or by kind plus a grounded quote)
+  never satisfies the fatal exact gate when an explicit id is
+  present and differs. A missed fatal finding also counts here.
 - ``status_mismatches`` / ``reason_mismatches``: plain mismatches.
 - ``run_errors``: the run produced no usable report.
 
@@ -37,6 +62,8 @@ COUNT_KEYS = (
     "rules_missed",
     "false_clearance",
     "false_block",
+    "overall_false_clearance",
+    "overall_false_block",
     "unknown",
     "bad_citations",
     "fatal_exact_mismatches",
@@ -52,89 +79,235 @@ def _normalize(text) -> str:
     return " ".join(text.split())
 
 
-def _quote_supported(quote: str, snippets: list[str]) -> bool:
+def _quote_in_snippet(quote, snippet) -> bool:
+    """True only when the full normalized quote sits in a nonempty snippet."""
     wanted = _normalize(quote)
-    if not wanted:
+    got = _normalize(snippet)
+    return bool(wanted and got and wanted in got)
+
+
+def _quote_supported(quote: str, snippets: list[str]) -> bool:
+    return any(_quote_in_snippet(quote, snippet) for snippet in snippets)
+
+
+def _basename(value: str) -> str:
+    return value.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
+
+
+def _wanted_file(expected_item: dict) -> str | None:
+    for key in ("file", "source_file", "source"):
+        value = expected_item.get(key)
+        if isinstance(value, str) and value.strip():
+            return value
+    return None
+
+
+def _source_matches(item, side, wanted_file: str | None = None) -> bool:
+    """Same source identity: right bucket role, and right file if named."""
+    if not isinstance(item, dict):
         return False
-    for snippet in snippets:
-        got = _normalize(snippet)
-        if wanted in got or got in wanted:
+    role = item.get("role")
+    if isinstance(role, str) and role.strip() and role != side:
+        return False
+    if wanted_file:
+        got = item.get("file") or item.get("source_file") or item.get("source")
+        if not isinstance(got, str) or not got.strip():
+            return False
+        if _basename(got) != _basename(wanted_file):
+            return False
+    return True
+
+
+def _side_items(finding: dict, side) -> list:
+    key = {"rfp": "rule_evidence", "bid": "bid_evidence"}.get(side)
+    if key is None:
+        return []
+    items = finding.get(key, [])
+    return items if isinstance(items, list) else []
+
+
+def _grounded_on_page_source(side_items: list, expected_item: dict) -> bool:
+    """One item must carry the full quote, on that page, from that source."""
+    side = expected_item.get("side")
+    page = expected_item.get("page")
+    wanted_file = _wanted_file(expected_item)
+    for item in side_items:
+        if not _source_matches(item, side, wanted_file):
+            continue
+        if item.get("page") != page:
+            continue
+        if _quote_in_snippet(expected_item.get("quote", ""), item.get("snippet", "")):
             return True
     return False
 
 
-def _evidence_on_page(items: list[dict], page) -> bool:
-    return any(item.get("page") == page for item in items)
+def _scan_diagnostic_matches(expected_item: dict, report: dict) -> bool:
+    coverage = report.get("coverage")
+    if not isinstance(coverage, dict):
+        return False
+    docs = coverage.get("documents")
+    if not isinstance(docs, list):
+        return False
+    side = expected_item.get("side")
+    wanted_file = _wanted_file(expected_item)
+    for doc in docs:
+        if not isinstance(doc, dict):
+            continue
+        role = doc.get("role")
+        label = doc.get("label")
+        if isinstance(role, str) and role.strip():
+            if role != side:
+                continue
+        elif label != side and not (
+                side == "rfp" and isinstance(label, str)
+                and label.startswith("addendum")):
+            continue
+        if wanted_file:
+            got = doc.get("file") or doc.get("source_file")
+            if not isinstance(got, str) or _basename(got) != _basename(wanted_file):
+                continue
+        scan_pages = doc.get("scan_like_pages") or doc.get("scan_pages") or []
+        if isinstance(scan_pages, list) and expected_item.get("page") in scan_pages:
+            return True
+    return False
+
+
+def _rejected_satisfied(expected_item: dict, report: dict) -> bool:
+    """Negative-control check for an item marked expected rejected.
+
+    The rejected attempt must come from the same source on the same
+    page. When the manifest names a reason or an owner, the rejected
+    entry must match them. The rejected snippet text itself may be a
+    fabricated attempt that differs from the gold quote, so a named
+    reason or owner ties the entry to this item in that case. Without
+    either name, the full gold quote in the rejected snippet is
+    required. A scan diagnostic for the page and side also satisfies
+    the item when no rejected entry carries the quote on that page.
+    """
+    side = expected_item.get("side")
+    page = expected_item.get("page")
+    wanted_file = _wanted_file(expected_item)
+    named_reason = expected_item.get("expected_rejected_reason")
+    named_owner = expected_item.get("expected_rejected_owner_id")
+    rejected_raw = report.get("rejected_evidence", [])
+    rejected_items = [
+        item for item in (rejected_raw if isinstance(rejected_raw, list) else [])
+        if isinstance(item, dict)
+    ]
+
+    def base_matches(item: dict) -> bool:
+        return (_source_matches(item, side, wanted_file)
+                and item.get("page") == page)
+
+    def names_match(item: dict) -> bool:
+        if named_reason and item.get("reason") != named_reason:
+            return False
+        if named_owner and item.get("owner_id") != named_owner:
+            return False
+        return True
+
+    quote_page = [
+        item for item in rejected_items
+        if base_matches(item)
+        and _quote_in_snippet(expected_item.get("quote", ""), item.get("snippet", ""))
+    ]
+    if any(names_match(item) for item in quote_page):
+        return True
+    if (named_reason or named_owner) and any(
+            base_matches(item) and names_match(item)
+            for item in rejected_items):
+        return True
+    if not quote_page and _scan_diagnostic_matches(expected_item, report):
+        return True
+    return False
 
 
 def _match_finding(expected: dict, pool: list[dict]) -> tuple[dict | None, str]:
     """Match one expected finding to a report finding.
 
-    Order matters. An exact rule id wins. Live models invent ids, so
-    the next passes match on kind plus the expected quote, then on
-    kind plus the expected physical page. ``semantic_key`` is the
-    stable name across those ids. The method used is recorded.
+    Order matters. An explicit ``rule_id`` wins. Next, ``semantic_key``
+    matches a finding carrying that id. Next, kind plus a grounded
+    expected quote matches: the quote must sit in a nonempty snippet
+    on the expected page from the expected source side. There is no
+    fallback on kind plus page alone, so an unrelated same-kind clause
+    on the same page is a miss. The method used is recorded. A match
+    found below the explicit-id step is diagnostic only; it never
+    satisfies the fatal exact gate when an explicit id was expected.
     """
     rule_id = expected.get("rule_id")
     semantic_key = expected.get("semantic_key", "")
-    for finding in pool:
-        if finding.get("rule_id") and finding.get("rule_id") in {rule_id, semantic_key}:
-            return finding, "rule_id"
+    if rule_id:
+        for finding in pool:
+            if finding.get("rule_id") == rule_id:
+                return finding, "rule_id"
+    if semantic_key:
+        for finding in pool:
+            if finding.get("rule_id") == semantic_key:
+                return finding, "semantic_key"
     kind = expected.get("kind")
-    rfp_quotes = [e["quote"] for e in expected.get("expected_evidence", [])
-                  if e.get("side") == "rfp"]
-    if kind and rfp_quotes:
+    if kind:
+        evidence_items = [
+            e for e in expected.get("expected_evidence", [])
+            if isinstance(e, dict)
+        ]
+        rfp_items = [e for e in evidence_items if e.get("side") == "rfp"]
+        candidates = rfp_items if rfp_items else evidence_items
         for finding in pool:
             if finding.get("kind") != kind:
                 continue
-            snippets = [e.get("snippet", "") for e in finding.get("rule_evidence", [])]
-            if any(_quote_supported(q, snippets) for q in rfp_quotes):
-                return finding, "kind_and_quote"
-    rfp_page = expected.get("expected_pages", {}).get("rfp")
-    if rfp_page is None:
-        rfp_pages = [e["page"] for e in expected.get("expected_evidence", [])
-                     if e.get("side") == "rfp"]
-        rfp_page = rfp_pages[0] if rfp_pages else None
-    if kind and rfp_page is not None:
-        for finding in pool:
-            if finding.get("kind") != kind:
-                continue
-            if _evidence_on_page(finding.get("rule_evidence", []), rfp_page):
-                return finding, "kind_and_page"
+            for item in candidates:
+                if _grounded_on_page_source(
+                        _side_items(finding, item.get("side")), item):
+                    return finding, "kind_and_quote"
     return None, "unmatched"
 
 
 def _citation_problems(expected: dict, finding: dict, report: dict) -> list[str]:
     problems = []
     sides = {
-        "rfp": finding.get("rule_evidence", []),
-        "bid": finding.get("bid_evidence", []),
+        "rfp": _side_items(finding, "rfp"),
+        "bid": _side_items(finding, "bid"),
     }
     expected_pages = expected.get("expected_pages", {})
+    if not isinstance(expected_pages, dict):
+        expected_pages = {}
+    evidence_items = [
+        e for e in expected.get("expected_evidence", [])
+        if isinstance(e, dict)
+    ]
+    covered = {(e.get("side"), e.get("page")) for e in evidence_items}
     for side, page in expected_pages.items():
+        if (side, page) in covered:
+            continue
         items = sides.get(side, [])
-        if not _evidence_on_page(items, page):
+        if not any(
+                _source_matches(item, side) and item.get("page") == page
+                for item in items):
             problems.append(f"{side} page {page} not cited")
+    rejected_raw = report.get("rejected_evidence", [])
     rejected = [
         _normalize(item.get("snippet", ""))
-        for item in report.get("rejected_evidence", [])
+        for item in (rejected_raw if isinstance(rejected_raw, list) else [])
         if isinstance(item, dict)
     ]
-    for item in expected.get("expected_evidence", []):
-        side_items = sides.get(item.get("side"), [])
-        snippets = [e.get("snippet", "") for e in side_items]
-        if not _quote_supported(item.get("quote", ""), snippets):
-            problems.append(
-                f"{item.get('side')} page {item.get('page')} quote unsupported")
-        elif not _evidence_on_page(side_items, item.get("page")):
-            problems.append(
-                f"{item.get('side')} quote cited on wrong page "
-                f"(expected page {item.get('page')})")
-        quote = _normalize(item.get("quote", ""))
-        if quote and any(quote in text or text in quote for text in rejected if text):
-            if not _quote_supported(item.get("quote", ""), snippets):
+    for item in evidence_items:
+        side = item.get("side")
+        if item.get("expected_disposition") == "rejected":
+            if not _rejected_satisfied(item, report):
                 problems.append(
-                    f"{item.get('side')} quote only in rejected evidence")
+                    f"{side} page {item.get('page')} expected rejected "
+                    "evidence not recorded")
+            continue
+        if _grounded_on_page_source(sides.get(side, []), item):
+            continue
+        wanted = _normalize(item.get("quote", ""))
+        if wanted and any(wanted in text for text in rejected if text):
+            problems.append(
+                f"{side} page {item.get('page')} quote only in rejected evidence")
+        else:
+            problems.append(
+                f"{side} page {item.get('page')} quote unsupported "
+                "on expected page/source")
     return problems
 
 
@@ -147,6 +320,7 @@ def score_case(case: dict, report: dict | None) -> dict:
         counts["run_errors"] = 1
         return {
             "case_id": case.get("case_id"),
+            "case_kind": case.get("case_kind", "standard"),
             "expected_status": expected_status,
             "actual_status": None,
             "overall_match": False,
@@ -155,9 +329,13 @@ def score_case(case: dict, report: dict | None) -> dict:
             "unmatched_report_findings": [],
         }
     actual_status = report.get("status")
+    if expected_status == "fail" and actual_status == "pass":
+        counts["overall_false_clearance"] = 1
+    if expected_status == "pass" and actual_status == "fail":
+        counts["overall_false_block"] = 1
     pool = [f for f in report["findings"] if isinstance(f, dict)]
     findings_out = []
-    blocking = {"pass", "not_applicable"}
+    blocking = {"pass", "not_applicable", "out_of_scope"}
     for expected in case.get("expected_findings", []):
         finding, method = _match_finding(expected, pool)
         if finding is not None:
@@ -168,11 +346,15 @@ def score_case(case: dict, report: dict | None) -> dict:
         act_reasons = list(finding.get("reasons", [])) if finding else []
         problems = _citation_problems(expected, finding, report) if finding else []
         fatal = bool(expected.get("fatal", False))
+        exp_rule_id = expected.get("rule_id")
+        rule_id_exact = bool(finding) and (
+            not exp_rule_id or finding.get("rule_id") == exp_rule_id)
         exact = (
             finding is not None
             and act_status == exp_status
             and set(act_reasons) == set(exp_reasons)
             and not problems
+            and rule_id_exact
         )
         if finding is None:
             counts["rules_missed"] += 1
@@ -190,7 +372,10 @@ def score_case(case: dict, report: dict | None) -> dict:
                 counts["false_clearance"] += 1
             if exp_status in blocking and act_status == "fail":
                 counts["false_block"] += 1
-            if exp_status != "unknown" and act_status in ("unknown", "out_of_scope"):
+            if exp_status not in ("unknown", "out_of_scope") \
+                    and act_status in ("unknown", "out_of_scope"):
+                counts["unknown"] += 1
+            if exp_status == "fail" and act_status == "not_applicable":
                 counts["unknown"] += 1
             if problems:
                 counts["bad_citations"] += 1
@@ -198,8 +383,9 @@ def score_case(case: dict, report: dict | None) -> dict:
             counts["fatal_exact_mismatches"] += 1
         findings_out.append({
             "semantic_key": expected.get("semantic_key"),
-            "expected_rule_id": expected.get("rule_id"),
+            "expected_rule_id": exp_rule_id,
             "matched_rule_id": finding.get("rule_id") if finding else None,
+            "rule_id_exact": rule_id_exact,
             "match_method": method,
             "expected_status": exp_status,
             "actual_status": act_status,
@@ -211,6 +397,7 @@ def score_case(case: dict, report: dict | None) -> dict:
         })
     return {
         "case_id": case.get("case_id"),
+        "case_kind": case.get("case_kind", "standard"),
         "expected_status": expected_status,
         "actual_status": actual_status,
         "overall_match": actual_status == expected_status,
@@ -272,7 +459,9 @@ def evaluate_triplet(records: list[dict], run_index: int = 0) -> dict:
         if record is None:
             return False
         score = record["score"]
-        if score["counts"]["false_clearance"] or score["counts"]["run_errors"]:
+        counts = score.get("counts") or {}
+        if counts.get("false_clearance") or counts.get("overall_false_clearance") \
+                or counts.get("run_errors"):
             return False
         return bool(fatal_keys) and all(
             (f := _finding_for(score, key)) is not None and f["exact"]
@@ -283,7 +472,9 @@ def evaluate_triplet(records: list[dict], run_index: int = 0) -> dict:
         if record is None or not fatal_keys:
             return False
         score = record["score"]
-        if score["counts"]["false_block"] or score["counts"]["run_errors"]:
+        counts = score.get("counts") or {}
+        if counts.get("false_block") or counts.get("overall_false_block") \
+                or counts.get("run_errors"):
             return False
         return all(
             (f := _finding_for(score, key)) is not None
