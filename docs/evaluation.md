@@ -237,7 +237,7 @@ uv run --locked python3 -m tests.evals.eval_runner \
 
 私有投标默认用合成配对生成。单一 Markdown 源文同时生成 DOCX 和最终测试 PDF。DOCX 由 TypeCraft 生成。PDF 由 ReportLab 按同一源文生成。两者内容同源，只差格式。
 
-先备好工具和字体。TypeCraft 按顺序从 `--typecraft`、`BIDGATE_TYPECRAFT_DIR`、仓库根下 `tools/TypeCraft` 查找。显式路径优先。PDF 生成需要 `fixtures` 依赖组中的 reportlab 和 pillow。还需要中文字体。字体按 `BIDGATE_CJK_FONT`、用户字体目录和系统 Noto 路径查找。与现有夹具生成脚本同一规则。
+先备好工具和字体。TypeCraft 的来源按优先级取一处。显式 `--typecraft` 路径最高，其次是 `BIDGATE_TYPECRAFT_DIR`，都没有时才查找仓库根下 `tools/TypeCraft`。已配置的路径无效时直接报错，不回退到其他副本。PDF 生成需要 `fixtures` 依赖组中的 reportlab 和 pillow。还需要中文字体。字体按 `BIDGATE_CJK_FONT`、用户字体目录和系统 Noto 路径查找。与现有夹具生成脚本同一规则。
 
 在仓库根目录运行，输出目录写到检出外：
 

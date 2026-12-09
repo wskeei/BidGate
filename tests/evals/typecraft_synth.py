@@ -6,9 +6,11 @@ that the BidGate CLI consumes. The pair therefore differs only in
 format, never in content, which is what a repair/restore triplet
 needs: fix the Markdown once, regenerate both, rerun the check.
 
-TypeCraft is optional local tooling. It is found, in order, from an
-explicit ``--typecraft`` path, ``BIDGATE_TYPECRAFT_DIR``, then
-``<repo-root>/tools/TypeCraft``. It is gitignored in this repository,
+TypeCraft is optional local tooling. An explicit ``--typecraft`` path
+wins over ``BIDGATE_TYPECRAFT_DIR``, which wins over discovery at
+``<repo-root>/tools/TypeCraft``. A configured path is exclusive: when
+it is set but has no ``cli.py``, lookup fails instead of silently
+falling back to a different checkout copy. It is gitignored in this repository,
 so a fresh checkout does not have it. Offline tests skip the DOCX leg
 when it is absent and still exercise the PDF leg. The PDF leg needs
 the ``fixtures`` dependency group (reportlab, pillow) and a CJK font,
@@ -36,16 +38,22 @@ LABEL = "合成测试样本，不可投标"
 
 def find_typecraft(explicit: str | pathlib.Path | None = None,
                    repo_root: pathlib.Path | None = None) -> pathlib.Path:
-    """Locate the TypeCraft directory or raise with repair instructions."""
+    """Locate the TypeCraft directory or raise with repair instructions.
+
+    A configured path (explicit argument, then environment) is
+    exclusive. An invalid configured path raises instead of falling
+    back to ``<repo-root>/tools/TypeCraft``.
+    """
     candidates: list[pathlib.Path] = []
-    if explicit:
-        candidates.append(pathlib.Path(explicit))
     env_dir = os.environ.get("BIDGATE_TYPECRAFT_DIR", "").strip()
-    if env_dir:
+    if explicit is not None and str(explicit).strip():
+        candidates.append(pathlib.Path(explicit))
+    elif env_dir:
         candidates.append(pathlib.Path(env_dir))
-    if repo_root is not None:
-        candidates.append(repo_root / "tools" / "TypeCraft")
-    candidates.append(pathlib.Path("tools") / "TypeCraft")
+    else:
+        if repo_root is not None:
+            candidates.append(repo_root / "tools" / "TypeCraft")
+        candidates.append(pathlib.Path("tools") / "TypeCraft")
     for candidate in candidates:
         cli = candidate / "cli.py"
         if cli.is_file():

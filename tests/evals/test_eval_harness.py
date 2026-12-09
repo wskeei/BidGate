@@ -783,9 +783,32 @@ def test_markdown_pagination():
     assert any("投标总价：95000元/年" in line for _, lines in pages for line in lines)
 
 
-def test_typecraft_missing_gives_clear_error():
+def test_typecraft_missing_gives_clear_error(tmp_path, monkeypatch):
+    # Discovery finds nothing in an isolated directory, even when the
+    # real checkout has tools/TypeCraft.
+    monkeypatch.delenv("BIDGATE_TYPECRAFT_DIR", raising=False)
+    monkeypatch.chdir(tmp_path)
     with pytest.raises(FileNotFoundError, match="TypeCraft not found"):
-        typecraft_synth.find_typecraft("/nonexistent-typecraft-dir", ROOT)
+        typecraft_synth.find_typecraft(None, tmp_path)
+
+
+def test_explicit_invalid_typecraft_path_refuses_fallback(tmp_path, monkeypatch):
+    fake_repo = tmp_path / "repo"
+    repo_cli = fake_repo / "tools" / "TypeCraft" / "cli.py"
+    repo_cli.parent.mkdir(parents=True)
+    repo_cli.write_text("# stub\n", encoding="utf-8")
+    valid = tmp_path / "valid-typecraft"
+    valid.mkdir()
+    (valid / "cli.py").write_text("# stub\n", encoding="utf-8")
+
+    monkeypatch.delenv("BIDGATE_TYPECRAFT_DIR", raising=False)
+    assert typecraft_synth.find_typecraft(valid, fake_repo) == valid.resolve()
+    with pytest.raises(FileNotFoundError, match="nonexistent-typecraft-dir"):
+        typecraft_synth.find_typecraft("/nonexistent-typecraft-dir", fake_repo)
+
+    monkeypatch.setenv("BIDGATE_TYPECRAFT_DIR", "/nonexistent-env-typecraft")
+    with pytest.raises(FileNotFoundError, match="nonexistent-env-typecraft"):
+        typecraft_synth.find_typecraft(None, fake_repo)
 
 
 def test_render_pdf_from_markdown_without_typecraft(tmp_path):
