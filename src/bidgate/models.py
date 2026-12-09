@@ -46,6 +46,11 @@ class Rule:
     exception_key: str | None = None
     condition_key: str | None = None
     evidence: tuple[EvidenceRef, ...] = ()
+    # Set only by deterministic code for an explicit compatible addendum
+    # replacement. Model output can never set this (parse_rule ignores any
+    # supplied value); checks.py refuses to clear a waived_material rule
+    # whose basis is missing.
+    waiver_basis: str | None = None
 
 
 @dataclass(frozen=True)

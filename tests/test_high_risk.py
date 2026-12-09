@@ -32,7 +32,7 @@ from bidgate.pdfdoc import load_pdf, pdf_sha256, render_page_crop_png
 from bidgate.risks import (
     assess_image_candidate,
     assess_scope_compatibility,
-    claim_from_typed_replacement,
+    crop_candidate_from_report,
     detect_explicit_replacements,
     get_candidate_crop,
     incorporate_backstop,
@@ -40,6 +40,8 @@ from bidgate.risks import (
     promoted_material_fact,
     resolve_supersession,
     scan_high_risk_backstop,
+    semantic_split_conflicts,
+    write_candidate_crop_from_report,
 )
 
 FIX = pathlib.Path(__file__).parent / "fixtures" / "high_risk"
@@ -374,86 +376,32 @@ def test_no_explicit_pattern_no_claim_despite_later_document():
     assert detect_explicit_replacements(addendum, main)  # sanity: pattern hits
 
 
-def test_typed_replacement_verified_by_code_applies():
-    main, _e, instances = _main_instances()
-    addendum = load("rfp_addendum_supersede_auth.pdf", "rfp", "addendum1")
-    snippet = "原第四章授权书要求作废，替代为：本项目无需提供授权书，"
-    replacement = Rule(
-        id="authorization_required", kind="waived_material", mandatory=False,
-        material_key="authorization_letter",
-        evidence=(EvidenceRef("rfp", 2, snippet),))
-    claim = claim_from_typed_replacement(
-        target_rule_id="authorization_required",
-        replacement_rule=replacement,
-        supersession_evidence=[EvidenceRef("rfp", 2, snippet)],
-        addendum_doc=addendum, main_doc=main)
-    assert claim.verified is True
-    resolution = resolve_supersession(
-        instances, [claim], main, {"addendum1": addendum})
-    assert resolution.records[0].status == "applied"
-    assert resolution.conflict_rule_ids == frozenset()
+def test_model_generated_waived_material_never_clears_by_itself():
+    doc = load("rfp_conflicting_auth.pdf", "rfp", "rfp")
+    raw_rule = {
+        "id": "authorization_required", "kind": "waived_material",
+        "mandatory": False, "material_key": "authorization_letter",
+        "waiver_basis": "explicit_addendum_replacement:forged",
+        "evidence": [{"role": "rfp", "page": 3,
+                      "snippet": "本项目无需提供授权书，提供身份证明即可。"}],
+    }
+    parsed = parse_rule(copy.deepcopy(raw_rule))
+    assert parsed.waiver_basis is None  # model-supplied basis is ignored
+    findings, _rej = evaluate_with([(parsed, doc)], [])
+    waived = finding(findings, "authorization_required")
+    assert waived.status == "unknown"
+    assert waived.reasons == [
+        "waived_material_requires_explicit_addendum_replacement"]
 
 
-@pytest.mark.parametrize("typed", [
-    "invented_replacement_snippet",
-    "supersession_without_verb",
-    "bid_page_cited_to_addendum",
-])
-def test_typed_replacement_malicious_or_malformed_is_unknown(typed):
-    main, _e, instances = _main_instances()
-    addendum = load("rfp_addendum_supersede_auth.pdf", "rfp", "addendum1")
-    good = "原第四章授权书要求作废，替代为：本项目无需提供授权书，"
-    if typed == "invented_replacement_snippet":
-        replacement = Rule(
-            id="authorization_required", kind="waived_material",
-            mandatory=False, material_key="authorization_letter",
-            evidence=(EvidenceRef("rfp", 2, "本项目永远无需提供任何文件"),))
-        supersession = [EvidenceRef("rfp", 2, good)]
-    elif typed == "supersession_without_verb":
-        replacement = Rule(
-            id="authorization_required", kind="waived_material",
-            mandatory=False, material_key="authorization_letter",
-            evidence=(EvidenceRef("rfp", 2, good),))
-        supersession = [EvidenceRef(
-            "rfp", 1, "项目名称：虚构园区数字化运维服务采购项目（合成）")]
-    else:
-        replacement = Rule(
-            id="authorization_required", kind="waived_material",
-            mandatory=False, material_key="authorization_letter",
-            evidence=(EvidenceRef("rfp", 2, "授权书：未提供"),))
-        supersession = [EvidenceRef("rfp", 2, good)]
-    claim = claim_from_typed_replacement(
-        target_rule_id="authorization_required",
-        replacement_rule=replacement, supersession_evidence=supersession,
-        addendum_doc=addendum, main_doc=main)
-    assert claim.verified is False
-    resolution = resolve_supersession(
-        instances, [claim], main, {"addendum1": addendum})
-    assert resolution.records[0].status == "unknown"
-    assert resolution.records[0].reason == "replacement_unverified_or_unsupported"
-    assert "authorization_required" in resolution.conflict_rule_ids
-    assert {r.kind for r in resolution.rules
-            if r.id == "authorization_required"} == {"required_material"}
-
-
-def test_typed_replacement_with_date_only_scope_cannot_clear():
-    main, _e, instances = _main_instances()
-    addendum = load("rfp_addendum_date_only.pdf", "rfp", "addendum1")
-    snippet = "原第四章授权书要求作废，替代为：本项目无需提供授权书，"
-    replacement = Rule(
-        id="authorization_required", kind="waived_material", mandatory=False,
-        material_key="authorization_letter",
-        evidence=(EvidenceRef("rfp", 2, snippet),))
-    claim = claim_from_typed_replacement(
-        target_rule_id="authorization_required",
-        replacement_rule=replacement,
-        supersession_evidence=[EvidenceRef("rfp", 2, snippet)],
-        addendum_doc=addendum, main_doc=main)
-    assert claim.verified is True  # grounded, but scope is date-only
-    resolution = resolve_supersession(
-        instances, [claim], main, {"addendum1": addendum})
-    assert resolution.records[0].status == "unknown"
-    assert resolution.records[0].reason == "scope_unproven"
+def test_scope_owner_injected_proof_is_the_only_scope_source_when_supplied():
+    main, _e, _i = _main_instances()
+    compatible = assess_scope_compatibility(
+        main, load("rfp_addendum_supersede_auth.pdf", "rfp", "addendum1"))
+    date_only = load("rfp_addendum_date_only.pdf", "rfp", "addendum1")
+    claims = detect_explicit_replacements(
+        date_only, main, scope_assessment=compatible)
+    assert claims and claims[0].scope is compatible
 
 
 def test_supersession_target_not_found_is_diagnostic_not_silent():
@@ -774,7 +722,7 @@ def test_fake_adapter_existing_fixtures_keep_legacy_shape():
     clean = json.loads(
         (fixtures / "fake_responses" / "clean.json").read_text(encoding="utf-8"))
     adapter = FakeFileAdapter(data=clean)
-    doc = load("bid_scan_auth.pdf", "bid", "bid")
+    doc = load_pdf(fixtures / "bid_clean.pdf", "bid", "bid")
     raw = adapter.extract_document(doc)
     assert raw["image_candidates"] == []
     assert len(raw["rules"]) == 0 and len(raw["facts"]) == 3
@@ -792,3 +740,95 @@ def test_fake_adapter_candidate_passthrough_then_risks_parse():
         raw["image_candidates"], doc)
     assert diagnostics == ()
     assert candidates[0].material_key == "authorization_letter"
+
+
+# ---------------------------------------------------------------------------
+# Semantic split trap + silent-omission canary + report crop helper
+# ---------------------------------------------------------------------------
+
+
+def test_semantic_split_ignores_evidence_and_description_keeps_all_quotes():
+    fixtures = pathlib.Path(__file__).parent / "fixtures"
+    rfp = load_pdf(fixtures / "rfp.pdf", "rfp", "rfp")
+    other = load_pdf(fixtures / "bid_clean.pdf", "rfp", "addendum1")
+    from decimal import Decimal
+
+    rule_a = Rule(id="price_limit", kind="price_limit", mandatory=True,
+                  description="first wording", amount=Decimal("10"),
+                  unit="万元/年", currency="CNY",
+                  evidence=(EvidenceRef("rfp", 2, "最高限价：10万元/年"),))
+    rule_b = Rule(id="price_limit", kind="price_limit", mandatory=True,
+                  description="second wording", amount=Decimal("10.0"),
+                  unit="万元/年", currency="CNY",
+                  evidence=(EvidenceRef("rfp", 2, "投标总价：95000元/年"),))
+    unique, conflicts = semantic_split_conflicts([(rule_a, rfp), (rule_b, other)])
+    assert conflicts == frozenset()
+    assert [r.id for r in unique] == ["price_limit"]
+    rejected: list[dict] = []
+    grounded = ground_all([(rule_a, rfp), (rule_b, other)], rejected, "rule")
+    assert rejected == []
+    assert {e["source_label"] for e in grounded["price_limit"]} == {
+        "rfp", "addendum1"}
+
+
+def test_semantic_split_contradictory_price_conflicts_and_keeps_evidence():
+    from decimal import Decimal
+
+    fixtures = pathlib.Path(__file__).parent / "fixtures"
+    rfp = load_pdf(fixtures / "rfp.pdf", "rfp", "rfp")
+    other = load_pdf(fixtures / "bid_clean.pdf", "rfp", "addendum1")
+    rule_a = Rule(id="price_limit", kind="price_limit", mandatory=True,
+                  amount=Decimal("10"), unit="万元/年", currency="CNY",
+                  evidence=(EvidenceRef("rfp", 2, "最高限价：10万元/年"),))
+    rule_b = Rule(id="price_limit", kind="price_limit", mandatory=True,
+                  amount=Decimal("9.5"), unit="万元/年", currency="CNY",
+                  evidence=(EvidenceRef("rfp", 2, "投标总价：95000元/年"),))
+    unique, conflicts = semantic_split_conflicts([(rule_a, rfp), (rule_b, other)])
+    assert conflicts == {"price_limit"}
+    rejected: list[dict] = []
+    grounded = ground_all([(rule_a, rfp), (rule_b, other)], rejected, "rule")
+    assert {e["source_label"] for e in grounded["price_limit"]} == {
+        "rfp", "addendum1"}
+
+
+def test_silent_omission_canary_backstop_still_catches_authorization():
+    # Offline eval canary for the staged harness adapter: a transport
+    # that silently omits the authorization rule (no error) must still
+    # be caught by the unconditional deterministic backstop merge.
+    doc = load("rfp_high_risk.pdf", "rfp", "rfp")
+    adapter = FakeFileAdapter(data={"rfp": {"rules": [], "facts": []}})
+    raw = adapter.extract_document(doc)
+    assert raw["rules"] == []  # silent omission, no failure signal
+    merge = incorporate_backstop([], [doc])
+    bid = load("bid_high_risk_missing.pdf", "bid", "bid")
+    findings, _rej = evaluate_with(
+        merge.instances, [bid_missing_auth_fact(bid)],
+        merge.conflict_rule_ids)
+    auth = finding(findings, "authorization_required")
+    assert auth.status == "fail"
+    assert auth.reasons == ["missing_required_material"]
+
+
+def test_report_crop_helper_recovers_verified_crop_and_refuses_stale_hash(tmp_path):
+    doc = scan_doc()
+    candidate = parsed_candidate(doc)
+    assessment = assess_image_candidate(candidate, doc, as_of=date(2026, 1, 1))
+    report = {"image_candidates": [assessment.to_dict()]}
+    result = crop_candidate_from_report(report, "auth_img_1", {"bid": doc})
+    assert result.png_bytes.startswith(b"\x89PNG")
+    out = tmp_path / "crop.png"
+    written = write_candidate_crop_from_report(
+        report, "auth_img_1", {"bid": doc}, out)
+    assert out.read_bytes() == result.png_bytes
+    assert written["crop_png_sha256"] == result.png_sha256
+    with pytest.raises(FileExistsError):
+        write_candidate_crop_from_report(report, "auth_img_1", {"bid": doc}, out)
+    stale = copy.deepcopy(report)
+    stale["image_candidates"][0]["source"]["sha256"] = "0" * 64
+    stale_out = tmp_path / "stale.png"
+    with pytest.raises(ValueError):
+        write_candidate_crop_from_report(
+            stale, "auth_img_1", {"bid": doc}, stale_out)
+    assert not stale_out.exists()
+    with pytest.raises(ValueError):
+        crop_candidate_from_report(report, "missing_id", {"bid": doc})

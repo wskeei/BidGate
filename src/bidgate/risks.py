@@ -422,9 +422,41 @@ class BackstopMerge:
         }
 
 
+def _amount_key(rule: Rule) -> str:
+    if rule.amount is None:
+        return ""
+    try:
+        return str(rule.amount.normalize())
+    except Exception:
+        return str(rule.amount)
+
+
 def _semantic_key(rule: Rule) -> tuple:
+    # Evidence and description are deliberately excluded: the same rule
+    # quoted on two pages/documents is one definition with two quotes.
     return (rule.kind, rule.mandatory, rule.material_key, rule.exception_key,
-            rule.condition_key, str(rule.amount), rule.unit, rule.currency)
+            rule.condition_key, _amount_key(rule), rule.unit, rule.currency,
+            bool(getattr(rule, "waiver_basis", None)))
+
+
+def semantic_split_conflicts(instances):
+    """Group rule instances by id using semantic identity only.
+
+    Returns (unique_rules, conflict_rule_ids). Unlike dataclass-equality
+    splitting, differing evidence snippets or descriptions for the same
+    semantic definition do not conflict; every instance stays available
+    in the caller's instance list so grounding retains all valid quotes.
+    Contradictory semantic definitions keep the first rule, mark the id
+    conflicted, and grounding the full instance list preserves both
+    citations for the unknown finding.
+    """
+    unique: dict[str, Rule] = {}
+    semantics: dict[str, set] = {}
+    for rule, _doc in instances:
+        unique.setdefault(rule.id, rule)
+        semantics.setdefault(rule.id, set()).add(_semantic_key(rule))
+    conflicts = frozenset(rid for rid, keys in semantics.items() if len(keys) > 1)
+    return tuple(unique.values()), conflicts
 
 
 
@@ -656,7 +688,9 @@ def _replacement_rule_from_text(repl_text: str, spec: _MaterialSpec | None,
         if "unconditional_waiver" in flags:
             return Rule(id=spec.rule_id, kind="waived_material", mandatory=False,
                         description="补遗显式替代：该材料被免除（本地确定性解析）",
-                        material_key=spec.material_key, evidence=evidence)
+                        material_key=spec.material_key, evidence=evidence,
+                        waiver_basis=(f"explicit_addendum_replacement:"
+                                      f"{doc.label}:{doc_sha256(doc)}"))
         if "required" in flags or "conditional_required" in flags \
                 or "conditional_waiver_legal_rep" in flags:
             kind = "conditional_material" if "conditional_required" in flags \
@@ -687,14 +721,17 @@ def _replacement_rule_from_text(repl_text: str, spec: _MaterialSpec | None,
 
 
 def detect_explicit_replacements(addendum_doc: PdfDoc, main_doc: PdfDoc,
-                                 *, main_rules=()) -> tuple[ReplacementClaim, ...]:
+                                 *, main_rules=(),
+                                 scope_assessment: ScopeAssessment | None = None) -> tuple[ReplacementClaim, ...]:
     """Narrow explicit supersession patterns in one addendum document.
 
     A claim exists only where the addendum text itself names a target and
     a replacement verb (作废/替代为/修改为…). Later date alone never
-    creates a claim. Scope compatibility is assessed, not assumed.
+    creates a claim. Scope compatibility is assessed, not assumed; a
+    scope owner may inject its assessed compatibility proof via
+    ``scope_assessment`` instead of the local token check.
     """
-    scope = assess_scope_compatibility(main_doc, addendum_doc)
+    scope = scope_assessment or assess_scope_compatibility(main_doc, addendum_doc)
     claims: list[ReplacementClaim] = []
     seen: set[tuple[int, str, str]] = set()
     for page_segs in _segments(addendum_doc).values():
@@ -742,70 +779,6 @@ def detect_explicit_replacements(addendum_doc: PdfDoc, main_doc: PdfDoc,
     return tuple(claims)
 
 
-def claim_from_typed_replacement(*, target_rule_id: str, replacement_rule: Rule,
-                                 supersession_evidence, addendum_doc: PdfDoc,
-                                 main_doc: PdfDoc) -> ReplacementClaim:
-    """Build a claim from a caller-supplied typed replacement rule.
-
-    Verified by code, not by assertion: every replacement evidence item
-    and at least one supersession item must ground on the addendum, the
-    supersession text must carry an explicit replacement verb naming the
-    target/material, and scope compatibility is computed from both docs.
-    """
-    diags: list[RiskDiagnostic] = []
-    grounded_super = []
-    verb_ok = False
-    for ev in supersession_evidence or ():
-        hit = ground(ev, addendum_doc)
-        if hit is None:
-            diags.append(_diag(
-                "typed_replacement_supersession_not_grounded",
-                "supersession evidence does not appear on the cited addendum page",
-                "cite verbatim addendum text with an explicit replacement verb",
-                [_source_ref(addendum_doc, ev.page, ev.snippet)]))
-            continue
-        grounded_super.append(hit)
-        snippet_compact = normalize_text(ev.snippet)
-        names_target = target_rule_id in ev.snippet or (
-            replacement_rule.material_key is not None
-            and _spec_for_term_text(ev.snippet) is not None
-            and _spec_for_term_text(snippet_compact) is not None)
-        if _SUPERSEDE_VERB_RE.search(ev.snippet) and names_target:
-            verb_ok = True
-    if not verb_ok and grounded_super:
-        diags.append(_diag(
-            "typed_replacement_missing_explicit_verb",
-            "grounded supersession text lacks an explicit replacement verb "
-            "naming the target",
-            "cite addendum text such as 原…作废，替代为… for this target",
-            grounded_super))
-    grounded_repl = []
-    for ev in replacement_rule.evidence:
-        hit = ground(ev, addendum_doc)
-        if hit is None:
-            diags.append(_diag(
-                "typed_replacement_evidence_not_grounded",
-                "replacement rule evidence does not appear on the cited "
-                "addendum page",
-                "cite verbatim addendum snippets for every replacement field",
-                [_source_ref(addendum_doc, ev.page, ev.snippet)]))
-        else:
-            grounded_repl.append(hit)
-    verified = bool(grounded_super) and verb_ok \
-        and len(grounded_repl) == len(replacement_rule.evidence) \
-        and bool(replacement_rule.evidence)
-    scope = assess_scope_compatibility(main_doc, addendum_doc)
-    return ReplacementClaim(
-        target_rule_id=target_rule_id,
-        target_material_key=replacement_rule.material_key,
-        replacement_rule=replacement_rule, origin="typed", verified=verified,
-        source_label=addendum_doc.label, source_file=addendum_doc.file_name,
-        source_sha256=doc_sha256(addendum_doc),
-        supersession_sources=tuple(grounded_super),
-        replacement_sources=tuple(grounded_repl),
-        scope=scope, diagnostics=tuple(diags))
-
-
 @dataclass(frozen=True)
 class SupersessionRecord:
     target_rule_id: str
@@ -850,7 +823,8 @@ def _original_sources(instances) -> list[dict]:
 
 
 def resolve_supersession(main_instances, claims, main_doc: PdfDoc,
-                         addendum_docs: dict[str, PdfDoc]) -> SupersessionResolution:
+                         addendum_docs: dict[str, PdfDoc],
+                         scope_by_label: dict[str, ScopeAssessment] | None = None) -> SupersessionResolution:
     """Apply explicit replacements only with compatible-scope proof.
 
     No later-wins guessing: unverified, unsupported, ambiguous-target, or
@@ -917,9 +891,15 @@ def resolve_supersession(main_instances, claims, main_doc: PdfDoc,
         citations[target_id] = original_sources + all_repl_sources
         semantics = {_semantic_key(replace(c.replacement_rule, id=target_id))
                      for c in replacements if c.replacement_rule}
-        unverified = [c for c in target_claims if not c.verified or not c.replacement_rule]
-        scope_statuses = {c.scope.status if c.scope else "unknown"
-                          for c in target_claims}
+        unverified = [c for c in target_claims
+                      if c.origin != "explicit_pattern" or not c.verified
+                      or not c.replacement_rule
+                      or not (getattr(c.replacement_rule, "waiver_basis", None)
+                              or c.replacement_rule.kind != "waived_material")]
+        scope_statuses = {
+            (scope_by_label or {}).get(c.source_label, c.scope).status
+            if (scope_by_label or {}).get(c.source_label, c.scope) else "unknown"
+            for c in target_claims}
         reason = ""
         applied = False
         if len(semantics) > 1:
@@ -1128,6 +1108,81 @@ def get_candidate_crop(candidate: ImageCandidate, doc: PdfDoc,
         "crop_png_sha256": digest, "crop_png_bytes": len(png),
     }
     return CropResult(png_bytes=png, png_sha256=digest, params=params)
+
+
+def _candidate_entry_from_report(report: dict, candidate_id: str) -> dict:
+    entries = report.get("image_candidates") if isinstance(report, dict) else None
+    if not isinstance(entries, list):
+        raise ValueError("report has no image_candidates list")
+    for entry in entries:
+        if isinstance(entry, dict) and entry.get("candidate_id", entry.get("id")) == candidate_id:
+            return entry
+    raise ValueError(f"candidate {candidate_id!r} not found in report")
+
+
+def crop_candidate_from_report(report: dict, candidate_id: str,
+                               docs_by_label: dict[str, PdfDoc],
+                               *, scale: float = 1.5) -> CropResult:
+    """Recover one candidate crop from a report-shaped dict.
+
+    Shared helper behind the future ``bidgate report crop`` CLI (added
+    after the scope/report owner lands). Supports assessment entries
+    (``candidate_id``/``source``/``fields``) and raw candidate entries
+    (``id``/``apparent_fields``). The source hash carried in the report
+    must match the current supplied document for that label; a changed
+    file, wrong label, or unknown candidate refuses the crop.
+    """
+    entry = _candidate_entry_from_report(report, candidate_id)
+    source = entry.get("source") if isinstance(entry.get("source"), dict) else entry
+    label = source.get("label") or source.get("source_label") or entry.get("source_label")
+    doc = docs_by_label.get(label) if label else None
+    if doc is None:
+        raise ValueError(f"source document for label {label!r} was not supplied")
+    if "apparent_fields" in entry:
+        raw = {
+            "id": candidate_id, "material_key": entry.get("material_key"),
+            "page": source.get("page", entry.get("page")),
+            "bbox": source.get("bbox", entry.get("bbox")),
+            "apparent_fields": entry.get("apparent_fields") or {},
+            "source_sha256": source.get("sha256") or source.get("source_sha256") or "",
+        }
+    else:
+        fields = entry.get("fields") or {}
+        seal = entry.get("seal_signature_appearance") or {}
+        raw = {
+            "id": candidate_id, "material_key": entry.get("material_key"),
+            "page": source.get("page"), "bbox": source.get("bbox"),
+            "apparent_fields": {
+                "document_type": (fields.get("document_type") or {}).get("apparent"),
+                "entity_name": (fields.get("entity_name") or {}).get("apparent"),
+                "expiry_date": (fields.get("expiry_date") or {}).get("apparent"),
+                "lot": (fields.get("lot") or {}).get("apparent"),
+                "readable": entry.get("readable"),
+                "apparent_seal_present": seal.get("apparent_seal_present"),
+                "apparent_signature_present": seal.get("apparent_signature_present"),
+            },
+            "source_sha256": source.get("sha256") or "",
+        }
+    candidate = parse_image_candidate(raw, f"report candidate {candidate_id}", doc=doc)
+    return get_candidate_crop(candidate, doc, scale=scale)
+
+
+def write_candidate_crop_from_report(report: dict, candidate_id: str,
+                                     docs_by_label: dict[str, PdfDoc],
+                                     output_path,
+                                     *, scale: float = 1.5,
+                                     overwrite: bool = False) -> dict:
+    """Verified crop written only after hash/report checks pass."""
+    import pathlib as _pathlib
+
+    result = crop_candidate_from_report(report, candidate_id, docs_by_label,
+                                        scale=scale)
+    out = _pathlib.Path(output_path)
+    if out.exists() and not overwrite:
+        raise FileExistsError(f"crop output exists: {out}")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_bytes(result.png_bytes)
+    return {"path": str(out), **result.params}
 
 
 _ENTITY_RE = re.compile(r"(?:授权代表|被授权人|投标人)[:：]([^\s。；，,|]+)")

@@ -209,12 +209,19 @@ def evaluate(rules: list[Rule], facts: list[Fact],
             findings.append(_eval_price(rule, facts, rule_ev, grounded_facts,
                                         conflict_fact_ids))
         elif rule.kind == "waived_material":
-            # Explicit source-backed replacement waived this material. The
-            # grounding/conflict gates above already ran, so a grounded
-            # waiver is not_applicable and never depends on a bid fact.
-            findings.append(_finding(
-                rule, "not_applicable",
-                ["material_waived_by_explicit_replacement"], rule_ev))
+            # Only a deterministic explicit compatible-addendum replacement
+            # may waive. A model-generated waived_material (no code-set
+            # basis) never clears a rule by itself.
+            basis = getattr(rule, "waiver_basis", None) or ""
+            if basis.startswith("explicit_addendum_replacement"):
+                findings.append(_finding(
+                    rule, "not_applicable",
+                    ["material_waived_by_explicit_replacement"], rule_ev))
+            else:
+                findings.append(_finding(
+                    rule, "unknown",
+                    ["waived_material_requires_explicit_addendum_replacement"],
+                    rule_ev))
         elif rule.kind in ("required_material", "conditional_material"):
             findings.append(_eval_material(rule, facts, rule_ev, grounded_facts,
                                            conflict_fact_ids))
