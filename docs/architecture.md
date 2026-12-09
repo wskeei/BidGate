@@ -66,7 +66,9 @@ uv run pytest -q
 
 前置条件是 Python 3.12 或更高版本，并且依赖已由 `uv sync` 安装。测试使用合成夹具和假模型，不访问真实模型端点。验收时记录实际收集项数和结果，不预写固定计数。
 
-GitHub CI 当前包含三项工作。第一项在配置 Ruff 时运行检查，未配置时跳过。第二项在 Python 3.12 上安装依赖并运行 `uv run pytest -q`。第三项运行 `uv build` 并保存发行包产物。CI 不使用发布密钥，也不自动发布。
+GitHub CI 当前包含三项工作。第一项用固定版本 Ruff 0.17.6 检查 `src` 和 `tests`。第二项在 Python 3.12 上运行 `uv sync --locked` 安装依赖，再运行 `uv run --locked pytest -q`。第三项运行 `uv build` 并保存发行包产物。CI 不使用发布密钥，也不自动发布。
+
+已配置运行时端点的实时请求路径已用本地 mock 测试。该证据不表示已经用真实 provider 运行检查，也不表示已经完成真实评测。
 
 反馈进入代码前走同一闭环。
 
