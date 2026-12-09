@@ -208,6 +208,13 @@ def evaluate(rules: list[Rule], facts: list[Fact],
         if rule.kind == "price_limit":
             findings.append(_eval_price(rule, facts, rule_ev, grounded_facts,
                                         conflict_fact_ids))
+        elif rule.kind == "waived_material":
+            # Explicit source-backed replacement waived this material. The
+            # grounding/conflict gates above already ran, so a grounded
+            # waiver is not_applicable and never depends on a bid fact.
+            findings.append(_finding(
+                rule, "not_applicable",
+                ["material_waived_by_explicit_replacement"], rule_ev))
         elif rule.kind in ("required_material", "conditional_material"):
             findings.append(_eval_material(rule, facts, rule_ev, grounded_facts,
                                            conflict_fact_ids))
