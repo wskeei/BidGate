@@ -676,9 +676,12 @@ def run_check(rfp, bid, addenda=None, env=None, attachments=None,
     # supporting text, and only then consider promotion into facts.
     candidate_assessments = []
     parse_diagnostics: list = []
+    # Supporting text must state the candidate's field values on the bid
+    # side; tender rule evidence only states what is required, so it can
+    # never support an image field.
     supporting_instances = [
         (evidence, src_doc)
-        for item, src_doc in (list(final_rule_instances) + list(fact_instances))
+        for item, src_doc in fact_instances
         for evidence in (item.evidence or ())
     ]
     for doc in docs:
