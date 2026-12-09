@@ -285,6 +285,65 @@ def _generic_ref_name(compact: str, kind: str) -> str | None:
     return None
 
 
+_HEADING_STRIP = "“”‘’\"'《》【】「」『』()（）[]"
+
+
+def _anchored_appendix_heading(line: _Line) -> tuple[str, str] | None:
+    """(normalized id, heading name) if the line is an appendix heading.
+
+    Anchored at line start, so a heading after several header lines on
+    a later page still counts. Sentence punctuation rejects prose that
+    merely begins with the appendix number; without a separator (or
+    whitespace in the original line) only a title-zone line may run
+    straight into its name.
+    """
+    compact = line.compact
+    if not compact or len(compact) > 60:
+        return None
+    if any(ch in compact for ch in "。；！？，"):
+        return None
+    match = re.match(rf"^附件\s*({_NUM}|[A-Za-z])", compact)
+    if not match:
+        return None
+    norm = _norm_token(match.group(1))
+    if norm is None:
+        return None
+    rest = compact[match.end():]
+    if not rest:
+        return (norm, "")
+    if len(rest) >= 2 and rest[0] in "“\"《「『" and rest[-1] in "”\"》」』":
+        return (norm, rest[1:-1].strip(_HEADING_STRIP))
+    if rest[0] in ":：、·-—":
+        name = rest.lstrip(":：、·-—").strip(_HEADING_STRIP)
+        return (norm, name)
+    spaced = re.match(rf"^附件\s*(?:{_NUM}|[A-Za-z])\s+(.*)$", line.text or "")
+    if spaced:
+        return (norm, _compact(spaced.group(1)).strip(_HEADING_STRIP))
+    if line.title_zone:
+        if rest.startswith("的") or "另行提供" in rest:
+            return None
+        return (norm, rest.strip(_HEADING_STRIP))
+    return None
+
+
+def _referenced_appendix_name(compact: str, end: int) -> str | None:
+    """Name a numbered appendix reference actually gives, or None."""
+    rest = compact[end:]
+    for pattern in (r'[:：、]?[“"]([^”"]{1,40})[”"]',
+                    r"[:：、]?《([^》]{1,40})》",
+                    r"[:：、]?「([^」]{1,40})」"):
+        match = re.match(pattern, rest)
+        if match:
+            return _compact(match.group(1)) or None
+    match = re.match(r"[:：、]([^，。；、：！？]{2,30})", rest)
+    if match:
+        name = _compact(match.group(1))
+        if name.startswith(("如下", "另行", "见下", "详见")):
+            return None
+        return name or None
+    return None
+
+
 def _addendum_ids_in_line(line: _Line) -> list[tuple[str, str, int, int]]:
     """(identifier, matched text, start, end) for numbered addendum refs."""
     found: list[tuple[str, str, int, int]] = []
@@ -789,6 +848,19 @@ def classify_scope(docs, confirmations=None) -> dict:
                         ids.add(norm)
         internal_attachment_ids[_label(doc)] = ids
 
+    # Anchored Chinese appendix headings anywhere in the same document
+    # (not only the title zone), with the name each heading carries.
+    internal_headings_by_doc: dict[int, list[tuple[str, str, _Line]]] = {}
+    for doc in rfp_side:
+        headings: list[tuple[str, str, _Line]] = []
+        for line in lines_of(doc):
+            if line.toc_page or _is_toc_line(line.compact):
+                continue
+            heading = _anchored_appendix_heading(line)
+            if heading is not None:
+                headings.append((heading[0], heading[1], line))
+        internal_headings_by_doc[id(doc)] = headings
+
     references: list[dict] = []
     seen_refs: set[tuple] = set()
     for doc in rfp_side:
@@ -800,13 +872,26 @@ def classify_scope(docs, confirmations=None) -> dict:
                 if norm is None:
                     continue
                 numbered_on_line["attachment"] = True
-                is_heading_at_start = line.title_zone and match.start() == 0
-                # A title-zone appendix heading in this same document, or
-                # an appendix with this exact number bound into it, is
-                # not an external reference. Numbers compare only as
-                # normalized numeric tokens (一 == 1); letters never
-                # alias to digits.
-                satisfied_internal = bool(is_heading_at_start or norm in internal_ids)
+                # An anchored appendix heading bound into this same
+                # document is not an external reference. Numbers compare
+                # only as normalized tokens (一 == 1); letters never alias
+                # to digits. Where both the reference and a heading give a
+                # name, the names must match; a missing name on either
+                # side leaves the identifier to govern.
+                ref_name = _referenced_appendix_name(line.compact, match.end())
+                own_heading = None
+                if not line.toc_page and not _is_toc_line(line.compact):
+                    own_heading = _anchored_appendix_heading(line)
+                satisfied_internal = bool(
+                    own_heading is not None and own_heading[0] == norm)
+                if not satisfied_internal:
+                    for h_norm, h_name, _h_line in internal_headings_by_doc.get(id(doc), []):
+                        if h_norm != norm:
+                            continue
+                        if (ref_name is None or not h_name or h_name == ref_name
+                                or h_name in ref_name or ref_name in h_name):
+                            satisfied_internal = True
+                            break
                 key = ("attachment", norm, _label(doc), line.page, line.compact)
                 if key in seen_refs:
                     continue
