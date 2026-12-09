@@ -12,8 +12,6 @@ import pathlib
 import subprocess
 import sys
 
-import pytest
-
 FIXTURES = pathlib.Path(__file__).parent / "fixtures"
 RFP = FIXTURES / "rfp.pdf"
 METADATA = json.loads((FIXTURES / "metadata.json").read_text(encoding="utf-8"))

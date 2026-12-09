@@ -6,10 +6,10 @@ build-backend = "hatchling.build"
 name = "bidgate"
 version = "0.1.0"
 description = "PDF-first bid compliance checker: detected facts only, never green on unknown"
-# NOTE: root README.md is owned by a parallel session; add `readme = "README.md"`
-# after it lands so builds keep working in every worktree meanwhile.
+readme = "README.md"
 requires-python = ">=3.12"
 license = "MIT"
+license-files = ["LICENSE"]
 authors = [{ name = "BidGate contributors" }]
 keywords = ["bid", "tender", "procurement", "pdf", "compliance"]
 classifiers = [
@@ -51,6 +51,11 @@ exclude = [
     "/tools",
     "/dist",
     "/.venv",
+    "/.git",
+    "/.*",
+    "*/.env",
+    "*/.env.*",
+    "/*.pdf",
     "*/__pycache__/*",
     "*:Zone.Identifier",
 ]
