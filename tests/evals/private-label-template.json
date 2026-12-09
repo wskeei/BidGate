@@ -1,0 +1,45 @@
+{
+  "schema": 1,
+  "manifest_id": "REPLACE-WITH-LOCAL-ID",
+  "corpus": "external-private",
+  "_how_to_use": [
+    "Copy this file to a controlled directory outside the checkout. Never commit a filled copy.",
+    "Replace every REPLACE-* value. Paths stay relative to the corpus root passed with --corpus-root.",
+    "sha256 may stay null until freeze; the runner then reports unfrozen_documents. Fill hashes to freeze.",
+    "One project_id gets exactly one split value. Keep all versions of a project in the same split.",
+    "Quotes are physical-page text from the labelled PDF. Keep this file outside the checkout when filled.",
+    "expected_disposition defaults to accepted. Set rejected only for negative controls whose bid or rule evidence must be rejected; then also name expected_rejected_reason and, when known, expected_rejected_owner_id."
+  ],
+  "cases": [
+    {
+      "case_id": "REPLACE-CASE-ID",
+      "project_id": "REPLACE-PROJECT-ID",
+      "project_version": "v1",
+      "split": "holdout",
+      "case_kind": "standard",
+      "repair_triplet": null,
+      "documents": {
+        "rfp": {"path": "cases/REPLACE-PROJECT-ID/rfp-v1.pdf", "pages": 1, "media": "text", "doc_type": "full-rfp", "sha256": null},
+        "bid": {"path": "cases/REPLACE-PROJECT-ID/bid-v1.pdf", "pages": 1, "media": "text", "doc_type": "synthetic-bid", "sha256": null},
+        "addenda": []
+      },
+      "expected_status": "pass",
+      "expected_findings": [
+        {
+          "semantic_key": "REPLACE-SEMANTIC-KEY",
+          "rule_id": null,
+          "kind": "price_limit",
+          "expected_status": "pass",
+          "mandatory": true,
+          "fatal": false,
+          "expected_reasons": [],
+          "expected_pages": {"rfp": 1, "bid": 1},
+          "expected_evidence": [
+            {"side": "rfp", "page": 1, "quote": "REPLACE-RFP-QUOTE-FROM-PHYSICAL-PAGE", "expected_disposition": "accepted"},
+            {"side": "bid", "page": 1, "quote": "REPLACE-BID-QUOTE-FROM-PHYSICAL-PAGE", "expected_disposition": "accepted"}
+          ]
+        }
+      ]
+    }
+  ]
+}

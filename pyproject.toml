@@ -21,6 +21,7 @@ classifiers = [
 dependencies = [
     "pypdfium2>=4.30",
     "Pillow>=10",
+    "mcp>=1.28.1,<2",
 ]
 
 [project.optional-dependencies]
@@ -32,6 +33,7 @@ fixtures = ["reportlab>=4", "Pillow>=10"]
 
 [project.scripts]
 bidgate = "bidgate.cli:main"
+bidgate-mcp = "bidgate.mcp_server:main"
 
 [project.urls]
 Homepage = "https://github.com/wskeei/BidGate"
@@ -46,6 +48,7 @@ packages = ["src/bidgate"]
 [tool.hatch.build.targets.sdist]
 exclude = [
     "/招标文件参考",
+    "/真实招标文件",
     "/pstack",
     "/.agents",
     "/tools",

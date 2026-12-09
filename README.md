@@ -1,16 +1,33 @@
 # BidGate
 
-PDF-first bid checker that compares a bid against the request for proposals (RFP) and reports only detected facts. Grounded findings carry page-level evidence. Findings without evidence are called out for human review.
+BidGate 对照招标文件 PDF 与最终投标文件 PDF 做检查。引擎输出带页码证据的结论、未知项和覆盖缺口。没有证据的条目列为需要人工复核。BidGate 不输出无证据的“通过”。它供投标准备阶段自查使用，不替代正式评审，也不保证不废标。
 
-BidGate 对照招标文件（RFP）与投标文件 PDF 做检查，并以 JSON 输出结果。有依据的结论带页码和原文片段等证据。缺少证据的条目会被明确指出并标记为需要人工复核，不会输出“通过”。无法确认（未知）或出错的条目可能没有引用，报告会写明缺少证据或错误原因。本工具供投标准备阶段自查使用，不作完整合规承诺，最终结论仍需人工确认。
+## 默认运行方式
+
+默认方式使用你已经登录的 Codex 或 OpenCode。它通过本地 stdio MCP 调用 BidGate。MCP 工具按固定顺序分阶段运行。AI 读取当前 workspace 中的 PDF 并提交抽取结果。本地引擎做证据核对和确定性检查，再给出结论。
+
+你只需要配置两项。第一项是本地 stdio 命令。第二项是 workspace。默认方式不需要模型 API key。你不需要在 BidGate 内再登录任何账号。确切命令和客户端配置见 [docs/agent-setup.md](docs/agent-setup.md)。
+
+MCP 工具顺序如下。
+
+1. `check_bid` 接收招标文件、最终投标文件和可选补遗及附件路径。工具创建一个任务并返回 `job_id` 和文档清单。
+2. `get_extraction_task` 返回一份待抽取文档的任务。AI 按任务阅读 workspace 中的 PDF 页面。
+3. `submit_extraction` 提交该任务的规则或事实抽取结果。
+4. `finish_check` 运行本地证据核对和确定性检查。工具保存持久报告并返回总状态和 `run_id`。
+5. `get_finding` 按运行编号和规则编号返回单条结论及两边证据。
+
+适配器只能调用工具和呈现结果。它不能改写状态、覆盖范围和证据。引擎拥有判断权。MCP 服务已在本检出中合入。仓库测试通过真实 stdio 子进程跑过完整工具循环。单独的已登录 Codex 会话完整循环尚未在本文验证。状态见 [docs/roadmap.md](docs/roadmap.md)。
+
+直连模型的 CLI 是兼容路径，不是默认路径。兼容路径的命令和环境变量见 [docs/usage.md](docs/usage.md) 和 [docs/architecture.md](docs/architecture.md)。默认指南不要求你获取 API key。
 
 ## 边界
 
-- 输入以 PDF 为准。命令接受一份 RFP PDF、一份投标 PDF，可选多份补充文件（addendum）PDF。
-- 一次运行只使用一个你配置的模型。端点地址、模型名和密钥由你通过环境变量配置。模型调用失败时，工具不会自动改用另一个模型。
-- 运行检查时，PDF 页面内容会发送到你配置的模型端点。运行前请确认端点可信，并确认你有权把文件发送到该端点。
-- 扫描页或图片页即使以 PNG 形式发送给模型，模型读不出内容时，相关条目仍保持待复核。发送了图片不等于证据成立。
-- 仓库测试使用假模型文件和合成样本，可离线运行，不访问模型端点，不需要本地私有工具和原始语料。真实服务商端点的兼容性未做完整验证。接真实端点前，请先用合成样本运行一次检查，并逐条核对输出中的证据。
+- 输入以 PDF 为准。一次检查传一份招标文件 PDF、一份最终投标文件 PDF。可选补遗 PDF 可以重复传入。招标文件引用的附件 PDF 可以用附件参数传入。
+- 输入范围由本地代码按已供应文档正文判定。文件名不能证明类别。范围不完整时，总状态不能为 `pass`。已核实的强制失败仍可使总状态为 `fail`。
+- 每次检查都保存一份持久报告。报告带运行编号和指纹。文件内容改变一字节后，旧报告校验失败并标记过期。不要把旧报告当作当前结论。
+- PDF 页面内容被发送给谁，取决于运行方式。默认方式由你登录的 Codex 或 OpenCode 会话处理页面。兼容路径把页面发送到你配置的模型端点。运行前确认端点可信，并确认你有权发送这些文件。
+- 扫描页或图片页读不出内容时，相关条目保持未知并列为需要人工复核。发送图片不等于证据成立。
+- 页面只能证明文件写了什么。本仓库没有 CA 签章验证结果。仓库测试使用合成样本和假响应，可离线运行。仓库没有真实模型准确率结果。留出集尚未实测。
 
 ## 快速开始
 
@@ -20,57 +37,18 @@ BidGate 对照招标文件（RFP）与投标文件 PDF 做检查，并以 JSON �
 git clone https://github.com/wskeei/BidGate.git
 cd BidGate
 uv sync
-
-cp .env.example .env
-# 打开 .env，填入 BIDGATE_MODEL_NAME、BIDGATE_MODEL_BASE_URL、BIDGATE_MODEL_API_KEY（模式保持 live）
-set -a; source .env; set +a
-
-uv run bidgate check --rfp rfp.pdf --bid bid.pdf --json
 ```
 
-有补充文件时，重复使用 `--addendum`：
+先按 [docs/agent-setup.md](docs/agent-setup.md) 配置本地 stdio MCP 命令和 workspace。然后在 Codex 或 OpenCode 中给出招标文件路径、最终投标文件路径和全部补遗路径。AI 调用上述五个工具完成检查。先看总状态和输入范围。再看强制阻断项。最后看未知项并核对两边页码证据。完整操作见 [docs/usage.md](docs/usage.md)。
+
+检查完成后，用 CLI 读取同一份持久报告。`verify` 不带运行编号时校验最近一次运行。`show` 必须带运行编号。它先校验当前文件，再呈现报告。
 
 ```bash
-uv run bidgate check \
-  --rfp rfp.pdf \
-  --bid bid.pdf \
-  --addendum addendum-1.pdf \
-  --addendum addendum-2.pdf \
-  --json
+uv run bidgate report verify --json
+uv run bidgate report show RUN_ID --json
 ```
 
-加上 `--json` 后，标准输出为 JSON。把报告保存在已被 `.gitignore` 忽略的 `.bidgate/` 目录，不要保存在仓库根目录：
-
-```bash
-mkdir -p .bidgate
-uv run bidgate check --rfp rfp.pdf --bid bid.pdf --json > .bidgate/check-result.json
-```
-
-Windows PowerShell 下逐个设置环境变量（不要用 `source`）：
-
-```powershell
-$env:BIDGATE_MODEL_MODE = "live"
-$env:BIDGATE_MODEL_NAME = "your-multimodal-model"
-$env:BIDGATE_MODEL_BASE_URL = "https://your-endpoint.example.com/v1"
-$env:BIDGATE_MODEL_API_KEY = "<your-api-key>"
-```
-
-## 配置
-
-变量名与 `src/bidgate/model.py` 实际读取的名称一致。`.env.example` 列出全部六个变量。
-
-| 变量 | 必填 | 说明 |
-| --- | --- | --- |
-| `BIDGATE_MODEL_MODE` | 否 | `live`（默认）调用真实端点；`fake` 读取假模型文件，用于离线测试 |
-| `BIDGATE_MODEL_NAME` | live 时是 | 模型名称 |
-| `BIDGATE_MODEL_BASE_URL` | 否 | 多模态模型端点地址，按你的服务商文档填写。不设时引擎使用内置默认值 |
-| `BIDGATE_MODEL_API_KEY` | live 时是 | API 密钥，只保存在本机环境变量或未提交的 `.env` 中 |
-| `BIDGATE_PAGES_PER_REQUEST` | 否 | 每次模型请求最多包含的页面数。必须为正整数，默认 `20` |
-| `BIDGATE_FAKE_MODEL_FILE` | fake 时是 | 假模型 JSON 文件路径，文件按角色组织响应 |
-
-模型请求按页面分批发送，每批最多 `BIDGATE_PAGES_PER_REQUEST` 页（默认 20 页）。文件页数超过这个值时，引擎分多次请求处理同一文件。
-
-离线测试不需要对真实端点做任何配置。测试使用假模型文件响应，不访问真实端点；你只需运行下面的 `uv run pytest -q`。
+`RUN_ID` 替换为 `finish_check` 返回的运行编号，或报告文件名去掉 `.json` 后的编号。旧文件已被当前文件替换时，`show` 只返回诊断并以退出码 2 结束。它不会把旧结论当作当前结论。
 
 ## 运行测试（离线）
 
@@ -79,7 +57,7 @@ uv sync
 uv run pytest -q
 ```
 
-测试样本在 `tests/fixtures/` 下。样本中的公司、人员和金额都是虚构的，文件不可投标。测试不需要真实招标文件、不需要本地私有工具（TypeCraft）或原始 PDF 语料，也不调用真实模型端点。
+测试样本在 `tests/fixtures/` 下。样本中的公司、人员和金额都是虚构的，文件不可投标。测试不需要真实招标文件，不需要本地私有工具，也不调用真实模型端点。评测运行器的模式、案例名和评分方法见 [docs/evaluation.md](docs/evaluation.md)。
 
 ## 构建发行包
 
@@ -87,17 +65,20 @@ uv run pytest -q
 uv build
 ```
 
-产物输出到 `dist/`：一个源码发行包（`.tar.gz`）和一个 wheel（`.whl`）。发布检查清单和打标签步骤见 [docs/releasing.md](docs/releasing.md)。本仓库 CI 不自动发布，没有 PyPI 发布密钥。
+产物输出到 `dist/`。一个是源码发行包（`.tar.gz`）。一个是 wheel（`.whl`）。发布检查清单和打标签步骤见 [docs/releasing.md](docs/releasing.md)。本仓库 CI 不自动发布，没有 PyPI 发布密钥。
 
 ## 仓库结构（要点）
 
-- `src/bidgate/`：检查引擎与命令行代码。
+- `src/bidgate/`：检查引擎、范围判定、持久报告和命令行代码。
 - `tests/fixtures/`：合成投标样本、假模型响应和样本生成脚本。
-- [docs/architecture.md](docs/architecture.md)：架构说明。
-- [docs/usage.md](docs/usage.md)：使用说明。
-- [docs/evaluation.md](docs/evaluation.md)：评估说明。
-- `docs/releasing.md`：本地构建与发布流程。
-- `docs/maintainer-workflow.md`：日常开发与离线验证流程。
+- [docs/usage.md](docs/usage.md)：默认 MCP 操作流程、兼容 CLI 和人工复核方法。
+- [docs/architecture.md](docs/architecture.md)：处理流程、报告契约、状态和退出码。
+- [docs/agent-setup.md](docs/agent-setup.md)：本地 stdio MCP 命令与 Codex、OpenCode 配置。确切配置由该文件维护，本文不重复。
+- [docs/evaluation.md](docs/evaluation.md)：评测运行器、模式、案例名和留出集方法。
+- [docs/feedback.md](docs/feedback.md)：已核实反馈的记录与修复流程。
+- [docs/roadmap.md](docs/roadmap.md)：与 v0.1 的变化、集成状态和未证实事项。
+- [docs/releasing.md](docs/releasing.md)：本地构建与发布流程。
+- [docs/maintainer-workflow.md](docs/maintainer-workflow.md)：开发、交接和离线验证流程。
 
 ## 参与与报告
 
@@ -112,4 +93,4 @@ uv build
 
 BidGate 代码与文档使用 MIT 许可证，见 [LICENSE](LICENSE)。
 
-运行时依赖为 pypdfium2 和 Pillow，构建后端为 hatchling，开发与测试依赖为 pytest。它们的许可证以各自发行包内的许可证文件为准，本仓库不复制其全文。`pstack/` 目录是上游 pstack 的本地副本，保留其原始许可证文件；修改该目录时请同时保留其中的许可证声明。
+运行时依赖为 pypdfium2、Pillow 和 mcp，构建后端为 hatchling，开发与测试依赖为 pytest。它们的许可证以各自发行包内的许可证文件为准，本仓库不复制全文。`pstack/` 目录是上游 pstack 的本地副本，保留其原始许可证文件。修改该目录时请同时保留其中的许可证声明。

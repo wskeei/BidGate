@@ -173,8 +173,12 @@ def test_no_rules_extracted_is_insufficient_coverage():
     proc, report = run_cli("bid_clean.pdf", "empty_rules")
     assert proc.returncode == 2
     assert report["status"] == "incomplete"
-    assert report["findings"] == []
-    assert report["coverage"]["rules_extracted"] == 0
+    # The deterministic backstop still surfaces the baseline RFP's
+    # high-risk material rules even though the model extracted none;
+    # the run stays incomplete because no model rule was extracted.
+    assert {f["rule_id"] for f in report["findings"]} == {
+        "authorization_required", "subcontract_evidence"}
+    assert report["coverage"]["rules_extracted"] == len(report["findings"])
     assert "insufficient_coverage_no_rules" in report["coverage"]["reasons"]
 
 
