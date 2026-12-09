@@ -1,1 +1,30 @@
+# 本地私有工具与输入，不进 Git
 /tools/TypeCraft/
+/private-inputs/
+/local-inputs/
+
+# 本地交接与证据目录，不进 Git
+/.bidgate/
+
+# 环境变量与密钥：只提交 .env.example 模板
+.env
+.env.*
+!.env.example
+
+# Python 与 uv 构建产物
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+build/
+dist/
+*.egg-info/
+
+# 编辑器与操作系统杂文件
+.idea/
+.vscode/
+.DS_Store

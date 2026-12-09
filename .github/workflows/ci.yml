@@ -1,0 +1,66 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+# 最小权限：只读仓库内容。CI 不使用任何发布密钥。
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  lint:
+    name: Lint（配置 ruff 时运行）
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v4
+        with:
+          enable-cache: true
+      - name: 运行 ruff（未配置时跳过）
+        shell: bash
+        run: |
+          if ! grep -q 'ruff' pyproject.toml; then
+            echo "pyproject.toml 未配置 ruff，跳过 lint。"
+            exit 0
+          fi
+          uv run ruff check . || uvx ruff check .
+
+  test:
+    name: Test（Python 3.12，离线）
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v4
+        with:
+          enable-cache: true
+          python-version: "3.12"
+      - name: 安装依赖
+        run: uv sync
+      - name: 运行测试
+        run: uv run pytest -q
+
+  build:
+    name: Build（sdist 与 wheel）
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v4
+        with:
+          enable-cache: true
+      - name: 构建发行包
+        run: uv build
+      - name: 保存构建产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7

@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 安全问题（私有报告）
+    url: "https://github.com/wskeei/BidGate/security/advisories/new"
+    about: 不要公开披露可利用的安全问题、API 密钥或真实招标、投标文件内容，请改用私有渠道报告。

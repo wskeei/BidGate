@@ -1,0 +1,60 @@
+name: Bug 报告
+description: 报告行为与预期不符的问题
+title: "bug: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        提交前请确认：不要粘贴 `BIDGATE_MODEL_API_KEY`、真实端点密钥、真实招标或投标文件内容。
+        复现示例请使用 `tests/fixtures/` 下的合成样本，或脱敏后的最小片段。
+        安全问题请走私有报告，不要在此处公开描述利用方式。
+  - type: textarea
+    id: environment
+    attributes:
+      label: 环境
+      description: 写清版本；可用 `python3 --version` 与 `uv --version` 查看。
+      placeholder: |
+        - 操作系统：
+        - Python 版本：
+        - uv 版本：
+        - BidGate 版本或提交号：
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: 复现步骤
+      description: 按顺序写清命令和输入文件。输入文件使用合成样本，不要附真实 PDF。
+      placeholder: |
+        1. 运行 `uv run bidgate check --rfp <rfp.pdf> --bid <bid.pdf> --json`
+        2. ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected-actual
+    attributes:
+      label: 预期与实际
+      placeholder: |
+        预期：
+        实际：
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: 命令输出（脱敏）
+      description: 粘贴脱敏后的终端输出或 `--json` 结果。删掉密钥、真实文件名、公司名、金额和证件信息。
+      placeholder: |
+        ```text
+        <粘贴脱敏后的输出>
+        ```
+    validations:
+      required: false
+  - type: textarea
+    id: context
+    attributes:
+      label: 其他信息
+      description: 测试结果（`uv run pytest -q`）、相关日志或你已经排除的可能性写在这里。
+    validations:
+      required: false
