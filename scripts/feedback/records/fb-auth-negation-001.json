@@ -1,0 +1,60 @@
+{
+  "schema_version": 1,
+  "id": "fb-auth-negation-001",
+  "kind": "miss",
+  "status": "confirmed",
+  "summary": "Synthetic bid missing authorization passes authorization_required at the base.",
+  "case": {
+    "rfp": {
+      "path": "tests/fixtures/rfp.pdf",
+      "sha256": "48807fd99de0dbba81bc7335e3322dedccb1ea59a9e30d6ce6e39cf40233aa7f"
+    },
+    "bid": {
+      "path": "tests/fixtures/bid_missing_auth.pdf",
+      "sha256": "d7d05dd9e14c4765e176a3bf6ccbd90550b6c0639f0503e6a4622ad0061a6f56"
+    },
+    "spec": {
+      "path": "tests/fixtures/fake_responses/contradictory_auth.json",
+      "sha256": "a5f60e13bce149cf97fe91d4ea320e084188337ec907effca532fa92eb317eab"
+    }
+  },
+  "expected": {
+    "rule_id": "authorization_required",
+    "status": "fail",
+    "reasons": [
+      "missing_required_material"
+    ],
+    "pages": {
+      "rfp": [
+        4
+      ],
+      "bid": [
+        3
+      ]
+    }
+  },
+  "observed": {
+    "rule_id": "authorization_required",
+    "status": "pass",
+    "reasons": [],
+    "pages": {
+      "rfp": [
+        4
+      ],
+      "bid": [
+        3
+      ]
+    }
+  },
+  "known_bad_revision": "8ac5236e5357fa7241ec7c1101101838def3e156",
+  "verification": {
+    "command": [
+      "uv",
+      "run",
+      "--locked",
+      "pytest",
+      "-q",
+      "tests/test_feedback_authorization.py::test_contradictory_authorization_claim_cannot_pass_on_negative_bid"
+    ]
+  }
+}
