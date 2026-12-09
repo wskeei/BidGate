@@ -333,6 +333,8 @@ def scan_high_risk_backstop(doc: PdfDoc) -> BackstopExtraction:
         legal = classified.get("conditional_waiver_legal_rep", [])
         cond_waiver = classified.get("conditional_waiver_other", [])
         if cond_waiver:
+            if required:
+                conflicts.add(spec.rule_id)
             diagnostics.append(_diag(
                 "ambiguous_waiver_condition",
                 f"waiver for {spec.material_key} carries a condition outside "
@@ -993,8 +995,9 @@ def parse_image_candidates(raw_candidates, doc: PdfDoc):
 
     One malicious or malformed candidate yields a diagnostic and is
     dropped; it never crashes the batch and never promotes a field.
-    Field-level problems (guessed/invalid expiry, non-boolean flags)
-    nullify only that field so entity/expiry/readable stay separate.
+    A guessed/invalid expiry drops the whole candidate (fail closed),
+    while a well-formed expiry is reported separately from entity and
+    readable in the assessment. Non-boolean flags nullify only that flag.
     """
     diagnostics: list[RiskDiagnostic] = []
     if raw_candidates is None:
@@ -1026,11 +1029,11 @@ def parse_image_candidates(raw_candidates, doc: PdfDoc):
                     diagnostics.append(_diag(
                         "invalid_or_guessed_expiry_date",
                         f"{ctx}: expiry_date is not a real YYYY-MM-DD date; "
-                        "treated as unknown, never as clearance",
+                        "candidate dropped, never clearance",
                         "read the expiry from the image or supply supporting "
                         "text/a bound confirmation, then re-run",
                         [_source_ref(doc, _safe_page(raw.get("page"), doc), "")]))
-                    fields["expiry_date"] = None
+                    continue
             for flag in ("readable", "apparent_seal_present",
                          "apparent_signature_present"):
                 if fields.get(flag) is not None and not isinstance(fields.get(flag), bool):
@@ -1298,11 +1301,9 @@ def assess_image_candidate(candidate: ImageCandidate, source_doc: PdfDoc,
                 reasons.append("invalid_or_guessed_expiry_date")
             else:
                 if as_of is None:
+                    # The written date may be supported, but without a
+                    # caller reference date expiry cannot clear.
                     reasons.append("expiry_not_evaluated_no_reference_date")
-                    if field_name in verified_confirmed:
-                        status, basis = "promoted", "human_confirmation"
-                    elif support_by_field[field_name]:
-                        status, basis = "promoted", "supporting_text"
                 elif expiry_date < as_of:
                     expired = True
                     status = "expired"
@@ -1399,8 +1400,10 @@ def promoted_material_fact(assessment: CandidateAssessment,
         info = assessment.fields[name]
         if info["apparent"] is not None and info["status"] in ("conflict", "expired"):
             return None
-        if name == "entity_name" and info["apparent"] is not None \
-                and info["status"] != "promoted":
+        # Any apparent entity/expiry/lot that is present but unpromoted
+        # (including expiry with no reference date) blocks clearance.
+        if name in ("entity_name", "expiry_date", "lot") \
+                and info["apparent"] is not None and info["status"] != "promoted":
             return None
     evidence: list[EvidenceRef] = []
     seen = set()
@@ -1414,6 +1417,12 @@ def promoted_material_fact(assessment: CandidateAssessment,
     if not evidence:
         return None
     safe_id = re.sub(r"[^A-Za-z0-9_-]+", "_", candidate.id).strip("_") or "candidate"
+    # A promoted entity (agent named on the letter) establishes that the
+    # legal-representative self-participation exception is not the basis
+    # for presence; without a promoted entity the exception stays unknown.
+    exception_applies = False \
+        if assessment.fields["entity_name"]["status"] == "promoted" else None
     return Fact(id=f"image_{safe_id}", kind="material_presence",
                 material_key=candidate.material_key, present=True,
+                exception_applies=exception_applies,
                 evidence=tuple(evidence))
