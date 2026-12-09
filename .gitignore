@@ -3,6 +3,7 @@
 /private-inputs/
 /local-inputs/
 /招标文件参考/
+/真实招标文件/
 
 # 本地交接与证据目录，不进 Git
 /.bidgate/
