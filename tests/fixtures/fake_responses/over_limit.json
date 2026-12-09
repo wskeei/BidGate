@@ -1,0 +1,123 @@
+{
+ "rfp": {
+  "rules": [
+   {
+    "id": "price_limit",
+    "kind": "price_limit",
+    "mandatory": true,
+    "description": "最高限价10万元/年，超限无效",
+    "amount": "10",
+    "unit": "万元/年",
+    "currency": "CNY",
+    "material_key": null,
+    "exception_key": null,
+    "condition_key": null,
+    "evidence": [
+     {
+      "role": "rfp",
+      "page": 2,
+      "snippet": "最高限价：10万元/年"
+     }
+    ]
+   },
+   {
+    "id": "authorization_required",
+    "kind": "required_material",
+    "mandatory": true,
+    "description": "投标文件中须包含授权书，法定代表人参加除外",
+    "amount": null,
+    "unit": null,
+    "currency": null,
+    "material_key": "authorization_letter",
+    "exception_key": "legal_representative_participation",
+    "condition_key": null,
+    "evidence": [
+     {
+      "role": "rfp",
+      "page": 4,
+      "snippet": "投标文件必须包含授权书扫描件"
+     }
+    ]
+   },
+   {
+    "id": "subcontract_evidence",
+    "kind": "conditional_material",
+    "mandatory": true,
+    "description": "拟分包的须提供分包主体资质等级证明",
+    "amount": null,
+    "unit": null,
+    "currency": null,
+    "material_key": "subcontractor_qualification",
+    "exception_key": null,
+    "condition_key": "bid_declares_subcontracting",
+    "evidence": [
+     {
+      "role": "rfp",
+      "page": 3,
+      "snippet": "须提供分包承担主体的资质等级证明"
+     }
+    ]
+   }
+  ],
+  "facts": []
+ },
+ "bid": {
+  "rules": [],
+  "facts": [
+   {
+    "id": "bid_price",
+    "kind": "bid_price",
+    "material_key": null,
+    "amount": "120000",
+    "unit": "元/年",
+    "currency": "CNY",
+    "present": null,
+    "exception_applies": null,
+    "condition_met": null,
+    "evidence": [
+     {
+      "role": "bid",
+      "page": 2,
+      "snippet": "投标总价：120000元/年"
+     }
+    ]
+   },
+   {
+    "id": "auth_fact",
+    "kind": "material_presence",
+    "material_key": "authorization_letter",
+    "amount": null,
+    "unit": null,
+    "currency": null,
+    "present": true,
+    "exception_applies": false,
+    "condition_met": null,
+    "evidence": [
+     {
+      "role": "bid",
+      "page": 3,
+      "snippet": "授权书"
+     }
+    ]
+   },
+   {
+    "id": "subcontract_fact",
+    "kind": "material_presence",
+    "material_key": "subcontractor_qualification",
+    "amount": null,
+    "unit": null,
+    "currency": null,
+    "present": false,
+    "exception_applies": null,
+    "condition_met": false,
+    "evidence": [
+     {
+      "role": "bid",
+      "page": 4,
+      "snippet": "本投标文件不拟分包"
+     }
+    ]
+   }
+  ]
+ }
+}

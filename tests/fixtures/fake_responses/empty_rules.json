@@ -1,0 +1,65 @@
+{
+ "rfp": {
+  "rules": [],
+  "facts": []
+ },
+ "bid": {
+  "rules": [],
+  "facts": [
+   {
+    "id": "bid_price",
+    "kind": "bid_price",
+    "material_key": null,
+    "amount": "95000",
+    "unit": "元/年",
+    "currency": "CNY",
+    "present": null,
+    "exception_applies": null,
+    "condition_met": null,
+    "evidence": [
+     {
+      "role": "bid",
+      "page": 2,
+      "snippet": "投标总价：95000元/年"
+     }
+    ]
+   },
+   {
+    "id": "auth_fact",
+    "kind": "material_presence",
+    "material_key": "authorization_letter",
+    "amount": null,
+    "unit": null,
+    "currency": null,
+    "present": true,
+    "exception_applies": false,
+    "condition_met": null,
+    "evidence": [
+     {
+      "role": "bid",
+      "page": 3,
+      "snippet": "授权书"
+     }
+    ]
+   },
+   {
+    "id": "subcontract_fact",
+    "kind": "material_presence",
+    "material_key": "subcontractor_qualification",
+    "amount": null,
+    "unit": null,
+    "currency": null,
+    "present": false,
+    "exception_applies": null,
+    "condition_met": false,
+    "evidence": [
+     {
+      "role": "bid",
+      "page": 4,
+      "snippet": "本投标文件不拟分包"
+     }
+    ]
+   }
+  ]
+ }
+}

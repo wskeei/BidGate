@@ -1,0 +1,24 @@
+{
+  "label": "合成测试样本，不可投标",
+  "entity": "示例科技有限公司（虚构）",
+  "note": "All entities, people and amounts are fictitious. No real seals or identities.",
+  "pdf_route": "ReportLab+Pillow via tests/fixtures/generate_fixtures.py (uv run --isolated --no-project --with reportlab --with pillow python3 -B tests/fixtures/generate_fixtures.py), same page data as source/bid_clean.md",
+  "word_route": "python3 -B tools/TypeCraft/cli.py md tests/fixtures/source/bid_clean.md -o tests/fixtures/bid_clean_typecraft.docx --preset bid-h1 --force --json",
+  "rfp": {
+    "file": "rfp.pdf",
+    "price_limit": {"amount": "10", "unit": "万元/年", "currency": "CNY",
+                    "normalized_cny_per_year": "100000", "page": 2,
+                    "snippet": "最高限价：10万元/年"},
+    "authorization_rule_page": 4,
+    "authorization_snippet": "投标文件必须包含授权书扫描件",
+    "subcontract_rule_page": 3,
+    "subcontract_snippet": "须提供分包承担主体的资质等级证明"
+  },
+  "scenarios": {
+    "clean": {"bid": "bid_clean.pdf", "bid_price_cny_per_year": "95000", "bid_price_page": 2},
+    "over_limit": {"bid": "bid_over_limit.pdf", "bid_price_cny_per_year": "120000", "bid_price_page": 2},
+    "missing_auth": {"bid": "bid_missing_auth.pdf", "auth_page": 3},
+    "scan_unreadable": {"bid": "bid_scan_unreadable.pdf", "auth_page": 3, "note": "page 3 is image-only"},
+    "subcontract_missing": {"bid": "bid_subcontract_missing.pdf", "statement_page": 4}
+  }
+}

@@ -1,0 +1,67 @@
+{
+ "rfp": {
+  "rules": [
+   {
+    "id": "price_limit",
+    "kind": "price_limit",
+    "mandatory": true,
+    "description": "最高限价10万元/年，超限无效",
+    "amount": "10",
+    "unit": "万元/年",
+    "currency": "CNY",
+    "material_key": null,
+    "exception_key": null,
+    "condition_key": null,
+    "evidence": [
+     {
+      "role": "rfp",
+      "page": 2,
+      "snippet": "最高限价：10万元/年"
+     }
+    ]
+   },
+   {
+    "id": "authorization_required",
+    "kind": "required_material",
+    "mandatory": true,
+    "description": "投标文件中须包含授权书，法定代表人参加除外",
+    "amount": null,
+    "unit": null,
+    "currency": null,
+    "material_key": "authorization_letter",
+    "exception_key": "legal_representative_participation",
+    "condition_key": null,
+    "evidence": [
+     {
+      "role": "rfp",
+      "page": 4,
+      "snippet": "投标文件必须包含授权书扫描件"
+     }
+    ]
+   },
+   {
+    "id": "subcontract_evidence",
+    "kind": "conditional_material",
+    "mandatory": true,
+    "description": "拟分包的须提供分包主体资质等级证明",
+    "amount": null,
+    "unit": null,
+    "currency": null,
+    "material_key": "subcontractor_qualification",
+    "exception_key": null,
+    "condition_key": "bid_declares_subcontracting",
+    "evidence": [
+     {
+      "role": "rfp",
+      "page": 3,
+      "snippet": "须提供分包承担主体的资质等级证明"
+     }
+    ]
+   }
+  ],
+  "facts": []
+ },
+ "bid": {
+  "error": "simulated bid extraction failure"
+ }
+}
