@@ -130,9 +130,15 @@ get_finding(run_id="run-20261209T000000Z-abcdef012345", rule_id="price_limit")
 
 ## 页面区域和页面图
 
-当前服务器没有独立的裁剪检查工具。已存储证据若带规范化区域字段或裁剪标识，服务器原样保留这些引用。它不把页面图片字节嵌入普通摘要。人工核对时打开证据给出的 PDF 路径和页码。
+当前服务器没有独立的裁剪检查工具。它不把页面图片字节嵌入普通摘要。已保存报告中的图片候选可用 CLI 导出裁剪图。命令先按当前文件复核报告和源哈希。复核失败时不写文件。把运行编号和候选编号换成报告中的值。
 
-需要导出一页图片时在仓库根目录运行下例命令。把路径和页码换成证据中的值。
+```bash
+uv run --locked bidgate report crop RUN_ID CANDIDATE_ID --output crop.png --json
+```
+
+输出文件已存在时不覆盖。确需覆盖时加 `--overwrite`。
+
+需要导出任意一页图片时在仓库根目录运行下例命令。把路径和页码换成证据中的值。
 
 ```bash
 uv run --locked python -c "from bidgate.pdfdoc import render_page_png; open('page.png', 'wb').write(render_page_png('bid/final.pdf', 2))"

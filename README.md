@@ -6,17 +6,17 @@ BidGate 对照招标文件 PDF 与最终投标文件 PDF 做检查。引擎输�
 
 默认方式使用你已经登录的 Codex 或 OpenCode。它通过本地 stdio MCP 调用 BidGate。MCP 工具按固定顺序分阶段运行。AI 读取当前 workspace 中的 PDF 并提交抽取结果。本地引擎做证据核对和确定性检查，再给出结论。
 
-你只需要配置两项。第一项是本地 stdio 命令。第二项是 workspace。默认方式不需要模型 API key。你不需要在 BidGate 内再登录任何账号。确切命令和客户端配置见 [docs/agent-setup.md](docs/agent-setup.md)。该文件随 MCP 集成合并。合并前不要按 MCP 方式配置当前检出。
+你只需要配置两项。第一项是本地 stdio 命令。第二项是 workspace。默认方式不需要模型 API key。你不需要在 BidGate 内再登录任何账号。确切命令和客户端配置见 [docs/agent-setup.md](docs/agent-setup.md)。
 
 MCP 工具顺序如下。
 
-1. `check_bid` 接收招标文件、最终投标文件和可选补遗及附件路径。工具创建一次运行并返回运行信息。
+1. `check_bid` 接收招标文件、最终投标文件和可选补遗及附件路径。工具创建一个任务并返回 `job_id` 和文档清单。
 2. `get_extraction_task` 返回一份待抽取文档的任务。AI 按任务阅读 workspace 中的 PDF 页面。
-3. `submit_extraction` 提交该文档的规则或事实抽取结果。
-4. `finish_check` 运行本地证据核对和确定性检查。工具保存持久报告并返回总状态。
+3. `submit_extraction` 提交该任务的规则或事实抽取结果。
+4. `finish_check` 运行本地证据核对和确定性检查。工具保存持久报告并返回总状态和 `run_id`。
 5. `get_finding` 按运行编号和规则编号返回单条结论及两边证据。
 
-适配器只能调用工具和呈现结果。它不能改写状态、覆盖范围和证据。引擎拥有判断权。MCP 仍在集成中。本节描述集成完成后的默认路径。集成状态见 [docs/roadmap.md](docs/roadmap.md)。
+适配器只能调用工具和呈现结果。它不能改写状态、覆盖范围和证据。引擎拥有判断权。MCP 服务已在本检出中合入。仓库测试通过真实 stdio 子进程跑过完整工具循环。单独的已登录 Codex 会话完整循环尚未在本文验证。状态见 [docs/roadmap.md](docs/roadmap.md)。
 
 直连模型的 CLI 是兼容路径，不是默认路径。兼容路径的命令和环境变量见 [docs/usage.md](docs/usage.md) 和 [docs/architecture.md](docs/architecture.md)。默认指南不要求你获取 API key。
 
@@ -93,4 +93,4 @@ uv build
 
 BidGate 代码与文档使用 MIT 许可证，见 [LICENSE](LICENSE)。
 
-运行时依赖为 pypdfium2 和 Pillow，构建后端为 hatchling，开发与测试依赖为 pytest。它们的许可证以各自发行包内的许可证文件为准，本仓库不复制全文。`pstack/` 目录是上游 pstack 的本地副本，保留其原始许可证文件。修改该目录时请同时保留其中的许可证声明。
+运行时依赖为 pypdfium2、Pillow 和 mcp，构建后端为 hatchling，开发与测试依赖为 pytest。它们的许可证以各自发行包内的许可证文件为准，本仓库不复制全文。`pstack/` 目录是上游 pstack 的本地副本，保留其原始许可证文件。修改该目录时请同时保留其中的许可证声明。

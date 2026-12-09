@@ -12,7 +12,9 @@
 - 报告读取命令：`bidgate report show RUN_ID` 读取并校验指定运行的报告。`bidgate report verify [RUN_ID]` 校验指定运行或最近运行。文件改变后只返回过期诊断，不呈现旧结论。
 - 确认文件参数：`--confirmations-file` 只解决真实的标段或版本歧义。它不能把未供应的文件记为已供应。
 - 引擎 harness 缝：`run_check` 接受调用方传入的 `extraction_adapter`。调用方会话可以不使用 API key 完成抽取。引擎仍运行范围判定、证据核对和确定性检查。
-- 默认 MCP 路径（集成中）：工具顺序定为 `check_bid`、`get_extraction_task`、`submit_extraction`、`finish_check`、`get_finding`。用户只配置本地 stdio 命令和 workspace。确切配置由 `docs/agent-setup.md` 维护。
+- 默认 MCP 路径：本地 stdio 服务已合入。工具顺序定为 `check_bid`、`get_extraction_task`、`submit_extraction`、`finish_check`、`get_finding`。用户只配置本地 stdio 命令和 workspace。确切配置由 `docs/agent-setup.md` 维护。
+- 高风险规则：本地 backstop 从招标文本重新得到窄模式规则。仅显式且范围兼容的补遗替代可以免除材料。扫描图片候选只报告表观字段，有投标侧文本支持或绑定确认时才提升。分块失败、扫描渲染失败和不受支持的图片候选都会阻止通过。
+- 图片裁剪命令：`bidgate report crop RUN_ID CANDIDATE_ID --output FILE` 先按当前源哈希复核报告，再导出候选裁剪图。
 - 逐条下一步动作：每条结论增加 `next_action`，说明修复或人工复核的下一步。
 - 评测运行器：支持假响应、实时单模型和 harness 导入三种评分模式，以及只冻结不评分的 `--freeze-only`。支持案例和计数方法见 `docs/evaluation.md`。
 - 已核实反馈回归测试：授权书截断引文案例先复现错误通过，再修复为完整分句核对。
@@ -23,11 +25,12 @@
 - 总状态规则：`pass` 现在要求范围完整且处理完整。已核实的强制失败在范围不完整时仍为 `fail`。运行期间源文件改变时总状态为 `incomplete`。
 - 报告保存失败：持久化失败时，原 `pass` 降级为 `incomplete` 并记录原因。
 - 评测模式标记：假响应指标不再与真实模型指标混算。故意遗漏案例只进入诊断计数，不改变运行器退出码。
-- 文档口径：README 和各专题文档按默认 MCP 路径、兼容 CLI、评测运行器和反馈记录分工。本文描述的是未发布变更。MCP 服务、真实准确率和留出集结果仍须按各自验收更新。
+- 文档口径：README 和各专题文档按默认 MCP 路径、兼容 CLI、评测运行器和反馈记录分工。本文描述的是未发布变更。真实准确率和留出集结果仍须按各自验收更新。
 
 ### 修复
 
 - 授权书材料事实：只引用材料名而漏掉其后否定的截断片段，不再支持“已提供”结论。投标侧的肯定和否定表述同时存在时，结论为未知。
+- 文档内附件标题：同一文档中表头之后的锚定编号标题可以绑定引用。行首普通段落不算标题。引用和标题名称不一致时，缺附件仍被报告。
 
 本文件此前的 v0.1 变更如下。
 

@@ -4,7 +4,7 @@ BidGate 对照招标文件与最终投标文件做检查。输出带页码证据
 
 核心引擎拥有判断权。引擎运行一个已配置的运行时做抽取，再用本地确定性检查得出结论。默认运行时是已登录的 Codex 或 OpenCode 会话。它通过本地 stdio MCP 分阶段提交抽取结果。直连模型的 CLI 是兼容路径。适配器不改写状态、覆盖和证据。`AGENTS.md` 记录长期运行模型和协作规则。本文记录处理流程和契约。
 
-状态说明。本文描述的核心范围和持久报告来自提交 `0cc3fd1`。评测运行器来自提交 `393f764` 和 `30d73a7`，其后在主线以 `7b9c7d7` 集成。MCP 仍在集成中。MCP 的确切命令和工具参数由 [docs/agent-setup.md](agent-setup.md) 维护，该文件随 MCP 合并提供。本文不重复配置命令。
+状态说明。本文只记录当前检出的结构和契约。MCP 的确切命令和工具参数由 [docs/agent-setup.md](agent-setup.md) 维护。本文不重复配置命令。
 
 ## 处理流程
 
@@ -13,7 +13,7 @@ BidGate 对照招标文件与最终投标文件做检查。输出带页码证据
 1. 入口层登记输入文件和角色。CLI 入口是 `src/bidgate/cli.py`。MCP 入口调用同一引擎入口。
 2. PDF 加载 `src/bidgate/pdfdoc.py` 用 pypdfium2 读取物理页。页码从 1 开始。空文本页标记为扫描页。文本少于 20 个字符的页面还标记为低文本页。
 3. 范围判定 `src/bidgate/scope.py` 只读取已供应文档的本地文本。它判定类别并列出未供应的引用编号。文件名不能证明类别。目录页不计入结构锚点。模型输出不参与范围判定。
-4. 抽取层对每份文档抽取一次。招标侧只取规则。投标侧只取事实。跨角色输出被忽略并记为模型失败。同一编号在不同文件中的定义冲突时，结论保持未知，并保留各来源证据。
+4. 抽取层对每份文档抽取一次。招标侧只取规则。投标侧只取事实。跨角色输出被忽略并记为模型失败。同一编号在不同文件中的定义冲突时，结论保持未知，并保留各来源证据。本地 backstop 无条件扫描招标侧正文，把窄模式重新得到的规则与抽取规则按语义归并。模型漏掉这类规则时，报告仍给出该规则结论。分块记录按文档保存到覆盖。分块失败、扫描渲染失败或图片候选不受支持都会阻止通过。图片候选字段只由投标侧已核对文本支持或与源哈希绑定的确认提升。
 5. 类型边界 `src/bidgate/models.py` 把原始 JSON 解析为规则、事实和证据类型。类型不合法时在边界拒绝，不进入确定性检查。
 6. 本地证据核对 `src/bidgate/grounding.py` 要求片段以规范化空白后的形式出现在所引页面的同一文件和同一角色中。对不上的证据进入拒绝清单。材料存在性事实按完整分句扩展核对，避免截断引文掩盖其后的否定。价格金额仍只从所引片段读取。
 7. 确定性检查 `src/bidgate/checks.py` 只处理已核对的规则和事实。价格从已核对片段中读取金额并统一单位。检查不信任片段之外的孤立金额。授权书等材料事实要与完整所引分句一致。矛盾的正负表述记为未知。
@@ -33,11 +33,27 @@ PDF 中的文字是不可信输入。抽取提示把文档文字当作待抽取�
 | `finish_check` | 运行证据核对和确定性检查。保存持久报告并返回总状态。 |
 | `get_finding` | 按运行编号和规则编号返回单条结论及证据。 |
 
-MCP 仍在集成中。本表描述已确定的工具名和顺序。它不提供可用配置命令。配置以 agent-setup 文档为准。
+配置命令以 agent-setup 文档为准。本文不重复配置。
 
-引擎程序接口有 harness 缝。调用方传入 `extraction_adapter` 时，引擎改用该适配器抽取。适配器必须提供 `extract_document(doc)` 和 `report_config()`。报告中的模式记为 `harness`。指纹只使用不含密钥的身份配置。适配器抛出的抽取异常按失败关闭处理，不产生结论。CLI 不传入适配器。CLI 保持直连模型和假模型两条兼容路径。
+引擎程序接口有 harness 缝。调用方传入 `extraction_adapter` 时，引擎改用该适配器抽取。适配器必须提供 `extract_document(doc)` 和 `report_config()`。报告中的模式记为 `harness`。指纹只使用不含密钥的身份配置。适配器报告的分块失败会阻止通过。适配器在异常对象上提供已成功分块的部分结果时，引擎保留该部分结果并继续核对。调用方适配器抛出的其他异常按失败关闭处理。CLI 不传入适配器。CLI 保持直连模型和假模型两条兼容路径。
 
 兼容路径在一次检查中只使用一个已配置模型。失败时不自动改用另一个模型。替换为 `harness` 适配器的运行中，抽取由调用方会话完成。引擎仍运行同一个范围判定、证据核对和确定性检查。
+
+## 高风险规则、补遗替代和图片候选
+
+本地确定性 backstop 扫描每份招标侧文档。它只识别窄模式。模式包括强制材料、条件材料、法定代表人例外和明确的补遗替代。语义相同的规则归并证据。语义矛盾的同编号规则保留全部来源并记为未知。`insufficient_coverage_no_rules` 按 backstop 归并前的模型规则数判断。模型没有抽到规则时，即使 backstop 给出结论，总状态也不能为通过。
+
+补遗替代只由补遗正文中的明确替代表述产生。日期先后不构成适用证明。只有目标唯一、替代已核实且项目范围兼容时才应用替代。范围不兼容或无法证明时保留原规则。结论为未知。两边来源都保留。适配器声明的适用性还要通过范围诊断复核。重复版本、已供应补遗哈希不符或与投标标段不一致都会降级该声明。
+
+扫描图片候选只报告表观字段。候选字段只有得到投标侧已核对文本支持，或得到与源哈希、标签、物理页、区域、字段和值绑定的确认时才提升。没有参考日期时，有效期不提升。过期字段永不提升。印章和签字只记录表观呈现。不判断电子签名效力。
+
+报告增加 `backstop`、`supersession`、`image_candidates` 和 `risk_diagnostics` 顶层字段。覆盖按文档记录 `chunks`。`model_chunk_failed`、`scan_render_failed` 和 `image_candidate_unsupported` 会阻止通过。已应用替代的目标规则在结论 `details.supersession` 中带替换记录。
+
+CLI 可按已保存报告导出候选图片裁剪图。命令先按当前文件复核报告和源哈希。复核失败时不写文件。用下例形式调用。
+
+```bash
+uv run bidgate report crop RUN_ID CANDIDATE_ID --output FILE.png [--overwrite] [--scale FLOAT]
+```
 
 ## 输入范围
 
@@ -47,10 +63,10 @@ MCP 仍在集成中。本表描述已确定的工具名和顺序。它不提供�
 
 - `full`。主文件至少有 3 个不同的非目录结构锚点、非目录招标标记和前两页已填写的身份信号。
 - `notice-only`。非目录公告标记存在，但结构锚点少于 3 个。
-- `draft`。非目录草稿标记或未填写的身份占位证明草稿状态。
+- `draft`。只有主文件第一页的独立状态或标题行，或明确的本文件为草稿类表述，才证明草稿状态。未填写的身份占位只留下版本不确定性。
 - `unknown`。其余情形。
 
-范围完整（`complete`）还要求已引用的补遗和附件全部供应或在附录中绑定，并且标段和版本无歧义。附件和补遗凭借自身文本中的编号清除引用。文件名、供应顺序和无关文件不清除引用。强草稿词出现在文件名中只产生版本不确定标记。
+范围完整（`complete`）还要求已引用的补遗和附件全部供应或在同一文档中绑定，并且标段和版本无歧义。同一文档中行首锚定的编号附件标题可以清除引用。引用给出名称时，标题名称必须与规范化后的引用名称一致。同一编号但名称不同不能清除。正文段落仅以编号开头不能清除。附件和补遗凭借自身文本中的编号清除引用。文件名、供应顺序和无关文件不清除引用。强草稿词出现在文件名中只产生版本不确定标记。
 
 确认文件只能解决真实的标段或版本歧义。它不能把未供应的文件记为已供应。它不能升级 `notice-only`、`draft` 或 `unknown` 类别。简单形状如下。`reason` 必须是非空文本。
 
@@ -70,7 +86,7 @@ MCP 仍在集成中。本表描述已确定的工具名和顺序。它不提供�
 
 读取报告时先校验运行编号名称。路径不得逃出报告目录。校验结果包含有效性、是否过期、状态、原因、运行编号、指纹和源文件核对。`show` 在呈现前按当前文件重新校验。无效或过期时只输出诊断，不输出旧结论。
 
-报告包含运行编号、创建时间、指纹、状态、免责声明、输入、模型信息、确认内容、逐条结论、被拒证据、输入错误、覆盖、处理明细和范围。逐条结论包含规则编号、规则类型、结论状态、是否强制、原因、两边证据、明细和 `next_action`。
+报告包含运行编号、创建时间、指纹、状态、免责声明、输入、模型信息、确认内容、逐条结论、图片候选、补遗替代、backstop、风险诊断、被拒证据、输入错误、覆盖、处理明细和范围。逐条结论包含规则编号、规则类型、结论状态、是否强制、原因、两边证据、明细和 `next_action`。
 
 ## 对外契约
 
@@ -80,7 +96,7 @@ MCP 仍在集成中。本表描述已确定的工具名和顺序。它不提供�
 uv run bidgate check \
   --rfp FILE --bid FILE \
   [--addendum FILE...] [--attachment FILE...] \
-  [--report-dir DIR] [--confirmations-file PATH] [--json]
+  [--report-dir DIR] [--confirmations-file PATH] [--as-of YYYY-MM-DD] [--json]
 ```
 
 `--addendum` 和 `--attachment` 可重复。补遗在主招标文件之后处理。附件在补遗之后处理。附件是招标侧规则来源。输入必须是可读取的非空 PDF。去掉 `--json` 时输出同一报告的简要文本。检查始终把报告写到标准输出。持久化到报告目录是静默的。保存失败时，`pass` 降级为 `incomplete` 并记录原因。
@@ -100,12 +116,12 @@ uv run bidgate report verify [RUN_ID] [--report-dir DIR] [--json]
 | --- | --- | --- |
 | `pass` | 0 | 范围完整且处理完整。没有强制失败。没有阻断未知项。没有模型失败或被拒证据。 |
 | `fail` | 1 | 至少一项已核实的强制要求失败。范围不完整时仍为 `fail`。 |
-| `incomplete` | 2 | 范围或处理不完整，或存在非强制失败、未知、范围外结论、模型失败、被拒证据、规则为空、定义冲突或扫描页。 |
+| `incomplete` | 2 | 范围或处理不完整，或存在非强制失败、未知、范围外结论、模型失败、分块失败、扫描渲染失败、不受支持的图片候选、被拒证据、模型规则为空、定义冲突或扫描页。 |
 | `error` | 2 | 输入无效等错误。 |
 
 运行期间源文件被替换或删除时，总状态为 `incomplete`。退出码 2 同时用于 `incomplete` 和 `error`。调用方必须读报告状态，不能只看退出码。单条结论状态为 `pass`、`fail`、`unknown`、`out_of_scope`、`not_applicable`。`coverage.complete` 仅当总状态为 `pass` 时为真。
 
-引擎程序签名为 `run_check(rfp, bid, addenda=None, env=None, attachments=None, confirmations=None, report_dir=None, extraction_adapter=None)`。旧位置参数保持不变。新参数通过关键字传入。
+引擎程序签名为 `run_check(rfp, bid, addenda=None, env=None, attachments=None, confirmations=None, report_dir=None, extraction_adapter=None, as_of=None, image_confirmations=None)`。旧位置参数保持不变。新参数通过关键字传入。`as_of` 接受日期或 ISO 日期字符串。无效值记录诊断并按无参考日期处理。
 
 ## 兼容路径的模型配置
 
@@ -118,7 +134,7 @@ uv run bidgate report verify [RUN_ID] [--report-dir DIR] [--json]
 | `BIDGATE_MODEL_API_KEY` | live 时必填 | 调用端点的密钥。只保存在本机环境或未提交配置中。 |
 | `BIDGATE_MODEL_BASE_URL` | 可选 | OpenAI 兼容端点。未设置时代码使用内置默认值。 |
 | `BIDGATE_PAGES_PER_REQUEST` | 可选 | 单次模型请求最多页面数。未设置时为 20。必须是正整数。 |
-| `BIDGATE_FAKE_MODEL_FILE` | fake 时必填 | 假模型 JSON 路径。文件按 `rfp` 和 `bid` 角色提供响应。 |
+| `BIDGATE_FAKE_MODEL_FILE` | fake 时必填 | 假模型 JSON 路径。文件按文档标签提供响应。没有标签键时按 `rfp` 或 `bid` 角色提供响应。 |
 
 实时模式缺少模型名或密钥时，引擎不改用其他模型。报告把该问题记为覆盖失败，结论不能为通过。默认指南不要求填写这些变量。
 
@@ -126,13 +142,13 @@ uv run bidgate report verify [RUN_ID] [--report-dir DIR] [--json]
 
 评测运行器只通过公开 CLI 的 `check --json` 输出评分。它有四种入口。假响应模式离线运行。实时模式显式开启并使用一个已配置模型。Harness 模式导入外部会话保存的报告，不调用服务，不需要 API key。`--freeze-only` 只校验 manifest 并指纹化语料，不评分。模式、支持案例名和计数方法见 [评测说明](evaluation.md)。
 
-公开支持案例为 `syn-clean`、`syn-over-limit`、`syn-missing-auth`、`syn-missing-auth-restored`、`syn-bad-evidence`、`syn-omission-missing-auth`、`syn-subcontract-missing` 和 `syn-scan-unreadable`。`syn-omission-missing-auth` 是故意遗漏的诊断案例。它只进入诊断计数，不改变运行器退出码。其余案例是标准案例。修复和恢复三联组使用 `syn-missing-auth`、`syn-clean` 和 `syn-missing-auth-restored`。
+公开支持案例为 `syn-clean`、`syn-over-limit`、`syn-missing-auth`、`syn-missing-auth-restored`、`syn-bad-evidence`、`syn-omission-missing-auth`、`syn-subcontract-missing` 和 `syn-scan-unreadable`。`syn-omission-missing-auth` 是故意遗漏的诊断案例。它只进入诊断计数，不改变运行器退出码。当前引擎由 backstop 检出该案例的授权规则。其余案例是标准案例。修复和恢复三联组使用 `syn-missing-auth`、`syn-clean` 和 `syn-missing-auth-restored`。
 
 反馈闭环不自动推广模型输出。已核实的问题先脱敏为合成夹具和验收测试，再做范围受限的修复。操作流程见 [docs/feedback.md](feedback.md)。一个已核实案例是授权书截断引文。测试提交 `8ac5236` 先复现矛盾的通过结果。修复提交 `05cee41` 使材料事实按完整分句核对。该案例的断言保存在 `tests/test_feedback_authorization.py` 中。
 
 当前限制如下。
 
-- 引擎只报告已抽取规则范围内的事实。免责声明明确指出它不是法律效力的意见，也不声称覆盖全部招标规则。
+- 引擎报告已抽取规则和本地 backstop 窄模式规则范围内的事实。免责声明明确指出它不是法律效力的意见，也不声称覆盖全部招标规则。
 - 纯图片页可发送给兼容路径的实时模型。但本地文本核对无法验证图片页片段。扫描页存在时报告保持不完整。
 - 单次运行没有第二个运行时交叉复核。配置或输入变更后，旧报告失效。必须完整重跑并重新核对页码证据。
 - 本仓库没有真实模型准确率结果。留出集尚未实测。离线合成结果不能代替真实准确率。
