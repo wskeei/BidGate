@@ -186,14 +186,17 @@ def test_scan_case_incomplete_and_never_cleared():
     assert auth["exact"] is True
 
 
-def test_deliberate_omission_is_false_clearance_on_current_engine():
+def test_deliberate_omission_is_caught_by_backstop_on_current_engine():
     score = run_case("syn-omission-missing-auth")["score"]
-    assert score["actual_status"] == "pass"  # current engine clears it
-    assert score["overall_match"] is False
-    assert score["counts"]["rules_missed"] == 1
-    assert score["counts"]["false_clearance"] == 1
-    assert score["counts"]["overall_false_clearance"] == 1
-    assert score["counts"]["fatal_exact_mismatches"] == 1
+    # The fake response omits the authorization rule, but the
+    # deterministic backstop re-derives it from the tender text, so the
+    # missing authorization fails instead of clearing.
+    assert score["actual_status"] == "fail"
+    assert score["overall_match"] is True
+    assert score["counts"] == {key: 0 for key in eval_scoring.COUNT_KEYS}
+    auth = finding_for(score, "authorization_required")
+    assert auth["actual_status"] == "fail"
+    assert auth["exact"] is True
 
 
 def test_abbreviated_or_empty_quote_does_not_support_gold():
@@ -478,22 +481,23 @@ def test_runner_full_public_manifest_reports_known_counters(tmp_path):
         "--manifest", str(MANIFEST_PATH), "--out", str(out)])
     # Enforceable cases pass. The bad-evidence and scan negative
     # controls record their expected rejected evidence, so they are
-    # not citation errors. Only the diagnostic canary mismatches.
+    # not citation errors. The deliberate-omission canary is now
+    # caught by the deterministic backstop, so it matches too while
+    # staying in the diagnostic bucket.
     assert rc == 0
     results = json.loads(out.read_text(encoding="utf-8"))
     totals = results["totals"]
     assert totals["runs"] == 8
-    assert totals["false_clearance"] == 1
-    assert totals["overall_false_clearance"] == 1
-    assert totals["rules_missed"] == 1
+    assert totals["false_clearance"] == 0
+    assert totals["overall_false_clearance"] == 0
+    assert totals["rules_missed"] == 0
     assert totals["false_block"] == 0
     assert totals["bad_citations"] == 0
-    assert totals["overall_mismatches"] == 1
-    # The deliberate-omission canary is diagnostic only. It stays in
-    # the all-runs totals and must not enter the enforceable gate.
+    assert totals["overall_mismatches"] == 0
     assert results["diagnostic_totals"]["runs"] == 1
-    assert results["diagnostic_totals"]["false_clearance"] == 1
-    assert results["diagnostic_totals"]["rules_missed"] == 1
+    assert results["diagnostic_totals"]["false_clearance"] == 0
+    assert results["diagnostic_totals"]["rules_missed"] == 0
+    assert results["diagnostic_totals"]["overall_mismatches"] == 0
     assert results["enforceable_totals"]["runs"] == 7
     assert results["enforceable_totals"]["false_clearance"] == 0
     assert results["enforceable_totals"]["rules_missed"] == 0

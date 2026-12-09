@@ -48,7 +48,7 @@ uv run --locked python3 -m tests.evals.eval_runner \
     --out /tmp/bidgate-eval-results.json
 ```
 
-当前基点实测的全集退出码为 0。`syn-omission-missing-auth` 故意从假响应中删除授权规则。当前引擎把该案例判为通过。它是故意遗漏金丝雀，只记入诊断计数 `diagnostic_totals`，不进入可执行门禁。`syn-bad-evidence` 与 `syn-scan-unreadable` 是负对照案例。招标侧引文是必需锚点。投标侧尝试证据必须记为被拒证据，页码和原因要对上。两例干净，其余强制案例也干净。修复-恢复三联组为通过。改动引擎后重新运行本命令，并按新结果更新本段。
+当前基点实测的全集退出码为 0。`syn-omission-missing-auth` 故意从假响应中删除授权规则。本地确定性 backstop 从招标文本重新得到该规则，案例按预期判为失败。它仍只记入诊断计数 `diagnostic_totals`，不进入可执行门禁。`syn-bad-evidence` 与 `syn-scan-unreadable` 是负对照案例。招标侧引文是必需锚点。投标侧尝试证据必须记为被拒证据，页码和原因要对上。两例干净，其余强制案例也干净。修复-恢复三联组为通过。改动引擎后重新运行本命令，并按新结果更新本段。
 
 直接运行脚本与 `python3 -m` 形式等价。运行器退出码只看可执行案例。故意遗漏案例单独记在 `diagnostic_totals`。它不改变退出码。退出码定义如下：
 
