@@ -36,6 +36,17 @@ _SNIPPET_AMOUNT_RE = re.compile(
 RULE_PRICE_LABELS = ("最高限价", "投标限价", "限价", "控制价", "预算金额")
 FACT_PRICE_LABELS = ("投标总价", "投标报价", "投标金额", "合同金额", "总价", "报价", "金额", "价格")
 
+# Explicit authorization status fields only, as in the fixture header line
+# "授权书：未提供". Tender policy such as "若未提供授权书，将作废标" has the
+# words in the opposite order and carries no such field, so it is not a
+# factual absence statement about this bid.
+_AUTH_NOT_PROVIDED_RE = re.compile(
+    r"授权(?:委托)?书\s*[:：]\s*未(?:提供|提交|附|包含)")
+_AUTH_PROVIDED_RE = re.compile(
+    r"授权(?:委托)?书\s*[:：]\s*已(?:提供|提交|附|包含)")
+_POLICY_CONTEXT_RE = re.compile(
+    r"若|如果|招标文件|采购文件|投标人须知|废标|投标无效|“|「|『|《")
+
 
 class UnitIncompatible(ValueError):
     pass
@@ -140,6 +151,33 @@ def _finding(rule: Rule, status: str, reasons: list[str],
                    details=details or {})
 
 
+def _has_status_field(pattern: re.Pattern[str], text: str) -> bool:
+    """True when a status field match sits outside quoted tender policy."""
+    for match in pattern.finditer(text):
+        start = max(text.rfind(mark, 0, match.start()) for mark in "。；\n\r") + 1
+        ends = [pos for pos in (text.find(mark, match.end()) for mark in "。；\n\r")
+                if pos >= 0]
+        segment = text[start:min(ends, default=len(text))]
+        if not _POLICY_CONTEXT_RE.search(segment):
+            return True
+    return False
+
+
+def _authorization_status_signal(material_key: str | None,
+                                 bid_ev: list[dict]) -> str | None:
+    """Return the authorization status-field signal in grounded bid evidence."""
+    if material_key != "authorization_letter":
+        return None
+    text = "\n".join(str(evidence.get("snippet", "")) for evidence in bid_ev)
+    negative = _has_status_field(_AUTH_NOT_PROVIDED_RE, text)
+    positive = _has_status_field(_AUTH_PROVIDED_RE, text)
+    if negative and positive:
+        return "ambiguous"
+    if negative:
+        return "negative"
+    return "positive" if positive else None
+
+
 def _fact_for_material(facts: list[Fact], material_key: str | None) -> Fact | None:
     for fact in facts:
         if fact.kind == "material_presence" and fact.material_key == material_key:
@@ -232,9 +270,16 @@ def _eval_material(rule, facts, rule_ev, grounded_facts, conflict_fact_ids) -> F
             return _finding(rule, "unknown", ["ambiguous_condition"], rule_ev, bid_ev)
         if fact.condition_met is False:
             return _finding(rule, "not_applicable", ["condition_not_met"], rule_ev, bid_ev)
-    if fact.present is True:
+    signal = _authorization_status_signal(rule.material_key, bid_ev)
+    if signal == "ambiguous":
+        return _finding(rule, "unknown", ["ambiguous_material_presence"],
+                        rule_ev, bid_ev)
+    present = fact.present
+    if present is True and signal == "negative":
+        present = False
+    if present is True:
         return _finding(rule, "pass", [], rule_ev, bid_ev)
-    if fact.present is False:
+    if present is False:
         reason = ("missing_required_material" if rule.kind == "required_material"
                   else "missing_conditional_material")
         return _finding(rule, "fail", [reason], rule_ev, bid_ev)

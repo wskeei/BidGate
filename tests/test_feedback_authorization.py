@@ -15,6 +15,9 @@ import pathlib
 import subprocess
 import sys
 
+from bidgate.checks import evaluate
+from bidgate.models import Fact, Rule
+
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "tests" / "fixtures"
 RFP = FIXTURES / "rfp.pdf"
@@ -65,6 +68,45 @@ def test_contradictory_authorization_claim_cannot_pass_on_negative_bid():
     # only the truncated substring cited by the fake response.
     assert auth["bid_evidence"][0]["page"] == 3
     assert auth["bid_evidence"][0]["snippet"] == "授权书：未提供"
+
+
+def _authorization_finding(snippet: str):
+    # Unit level, because no synthetic PDF page holds both statements below.
+    rule = Rule(
+        id="authorization_required", kind="required_material", mandatory=True,
+        material_key="authorization_letter",
+        exception_key="legal_representative_participation")
+    fact = Fact(
+        id="auth_fact", kind="material_presence",
+        material_key="authorization_letter", present=True,
+        exception_applies=False)
+    grounded_rules = {"authorization_required": [{
+        "role": "rfp", "file": "rfp.pdf", "page": 4,
+        "snippet": "投标文件必须包含授权书扫描件"}]}
+    grounded_facts = {"auth_fact": [{
+        "role": "bid", "file": "bid_missing_auth.pdf", "page": 3,
+        "snippet": snippet}]}
+    return evaluate([rule], [fact], grounded_rules, grounded_facts)[0]
+
+
+def test_unrelated_not_provided_wording_does_not_fail_authorization():
+    # Negative control: the not-provided marker belongs to another material.
+    finding = _authorization_finding("授权书已提交，社保证明未提供")
+    assert finding.status == "pass"
+    assert finding.reasons == []
+
+
+def test_positive_and_negative_authorization_wording_is_unknown():
+    finding = _authorization_finding("授权书：已提交，授权书：未提供")
+    assert finding.status == "unknown"
+    assert finding.reasons == ["ambiguous_material_presence"]
+
+
+def test_conditional_tender_quote_does_not_override_present_authorization():
+    # Tender policy in conditional form is not a status field in this bid.
+    finding = _authorization_finding("若未提供授权书，将作废标")
+    assert finding.status == "pass"
+    assert finding.reasons == []
 
 
 def test_clean_bid_still_passes():
