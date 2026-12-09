@@ -29,6 +29,7 @@ import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 
+from .engine import run_check
 from .model import ModelError
 from .models import parse_fact, parse_rule
 from .pdfdoc import PdfInputError, load_pdf, render_page_png
@@ -77,7 +78,6 @@ _APPARENT_KEYS = frozenset({
 _APPARENT_STR_KEYS = ("document_type", "entity_name", "expiry_date", "lot")
 _APPARENT_BOOL_KEYS = ("readable", "apparent_seal_present",
                        "apparent_signature_present")
-_EXIT_BY_STATUS = {"pass": 0, "fail": 1, "incomplete": 2, "error": 2}
 _BEARER_RE = re.compile(r"Bearer\s+\S+", flags=re.IGNORECASE)
 _ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
@@ -228,10 +228,6 @@ class CapacityError(HarnessError):
 
 class InvalidInputError(HarnessError):
     code = "invalid_input"
-
-
-class EngineAdapterUnsupportedError(HarnessError):
-    code = "engine_adapter_unsupported"
 
 
 class InputChangedError(HarnessError):
@@ -550,10 +546,9 @@ class HarnessAdapter:
 
 
 class HarnessJobManager:
-    """Bounded in-memory jobs. engine_runner defaults to engine.run_check."""
+    """Bounded in-memory jobs; finish delegates to engine.run_check."""
 
-    def __init__(self, *, engine_runner=None):
-        self._engine_runner = engine_runner
+    def __init__(self):
         self._jobs: dict[str, _JobState] = {}
         self._lock = threading.RLock()
 
@@ -997,30 +992,21 @@ class HarnessJobManager:
                     f"cannot finish: {len(pending)} task(s) still pending",
                     pending_task_ids=[t.task_id for t in pending])
 
-            runner = self._engine_runner
-            if runner is None:
-                from .engine import run_check
-                runner = run_check
             adapter = HarnessAdapter(self, job.job_id)
             effective_report_dir = (_as_path(report_dir, "report_dir")
                                     if report_dir is not None else job.report_dir)
-            try:
-                outcome = runner(
-                    job.docs[0].path, job.docs[-1].path,
-                    [d.path for d in job.docs if d.label.startswith("addendum")],
-                    extraction_adapter=adapter,
-                    report_dir=effective_report_dir,
-                    attachments=[d.path for d in job.docs
-                                 if d.label.startswith("attachment")],
-                    confirmations=copy.deepcopy(job.confirmations))
-            except TypeError as exc:
-                if "unexpected keyword argument" in str(exc):
-                    raise EngineAdapterUnsupportedError(
-                        "engine runner does not accept the harness adapter "
-                        "kwargs; refusing any API/live-model fallback "
-                        "(the harness is the model)") from exc
-                raise
-            report, exit_code = self._normalize_outcome(outcome)
+            report, exit_code = run_check(
+                job.docs[0].path, job.docs[-1].path,
+                [d.path for d in job.docs if d.label.startswith("addendum")],
+                extraction_adapter=adapter,
+                report_dir=effective_report_dir,
+                attachments=[d.path for d in job.docs
+                             if d.label.startswith("attachment")],
+                confirmations=copy.deepcopy(job.confirmations))
+            if not isinstance(report, dict) or not isinstance(exit_code, int) \
+                    or isinstance(exit_code, bool):
+                raise HarnessError("engine returned an invalid result",
+                                   code="engine_result_invalid")
             run_id = report.get("run_id")
             if not isinstance(run_id, str) or not run_id.strip():
                 raise HarnessError(
@@ -1039,22 +1025,6 @@ class HarnessJobManager:
                 "exit_code": job.exit_code,
                 "report": copy.deepcopy(job.report), "cached": cached}
 
-    @staticmethod
-    def _normalize_outcome(outcome) -> tuple[dict, int]:
-        if isinstance(outcome, (tuple, list)) and len(outcome) == 2:
-            report, exit_code = outcome
-            if not isinstance(report, dict):
-                raise HarnessError("engine runner returned a non-dict report",
-                                   code="engine_result_invalid")
-            if not isinstance(exit_code, int) or isinstance(exit_code, bool):
-                exit_code = _EXIT_BY_STATUS.get(report.get("status"), 2)
-            return report, exit_code
-        if isinstance(outcome, dict):
-            return outcome, _EXIT_BY_STATUS.get(outcome.get("status"), 2)
-        raise HarnessError("engine runner returned an unsupported result",
-                           code="engine_result_invalid")
-
-
 __all__ = [
     "EXTRACTION_SCHEMA", "FAILURE_CODES", "JOB_IDLE_TTL_SECONDS",
     "MAX_FILE_BYTES", "MAX_IMAGE_BYTES", "MAX_IMAGE_PAGES_PER_TASK",
@@ -1062,7 +1032,7 @@ __all__ = [
     "MAX_RESULT_BYTES", "MAX_SNIPPET_CHARS", "MAX_TASKS_PER_JOB",
     "MAX_TEXT_CHARS_PER_TASK", "MAX_TOTAL_TEXT_CHARS", "PAGES_PER_TASK",
     "PROTOCOL_VERSION", "CapacityError", "ConflictError", "CrossRoleError",
-    "EngineAdapterUnsupportedError", "HarnessAdapter", "HarnessError",
+    "HarnessAdapter", "HarnessError",
     "HarnessJobManager", "InputChangedError", "InvalidInputError",
     "PendingTasksError", "UnknownJobError", "UnknownTaskError",
     "ValidationError",
